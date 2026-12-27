@@ -7,6 +7,7 @@ import Darwin
     static weak var latest: Recorder?
     var waitForSignal = false
     var microphone: Microphone?
+    var onSelected: ((String) -> Void)?
     var onReady: (() -> Void)?
     var onUnexpectedStop: ((String?) -> Void)?
     var onFinishing: (() async -> Void)?
@@ -15,9 +16,11 @@ import Darwin
     init() { Self.latest = self }
     static func requestPermission() async -> Bool { true }
     func startDictation(at url: URL, bitRate: Int, microphone: Microphone?,
+                        onSelected: @escaping @MainActor @Sendable (String) -> Void,
                         onReady: @escaping @MainActor @Sendable () -> Void,
                         onStop: @escaping @MainActor @Sendable (String?) -> Void) throws {
         self.microphone = microphone
+        self.onSelected = onSelected
         self.url = url
         self.onReady = onReady
         onUnexpectedStop = onStop
@@ -96,10 +99,47 @@ struct GroqClient {
         try await delayedCallbackPreservesReplacementRecording(in: root)
         try await cancelledExpiredDeadlinePreservesReplacementRecording(in: root)
         try await delayedMicrophone(in: root.appendingPathComponent("startup"))
+        try await microphoneDisplay(in: root.appendingPathComponent("input"))
         try await silentMicrophone(in: root.appendingPathComponent("muted"))
         try await cancelWhileSaving(in: root.appendingPathComponent("closing"))
         try await failedRecording(in: root.appendingPathComponent("failed"))
         print("Session startup, deadlines, callback ownership, and transcript persistence checks passed.")
+    }
+
+    @MainActor private static func microphoneDisplay(in root: URL) async throws {
+        let session = try Session(configuration: Configuration(recordingsDirectory: root.path))
+        guard let recorder = Recorder.latest else { throw SottoError("Missing recorder") }
+        recorder.waitForSignal = true
+        var labels: [String?] = []
+        session.onMicrophoneSelected = { [weak session] in labels.append(session?.microphoneName) }
+        await session.begin()
+        guard let first = recorder.onSelected, session.microphoneName == nil else {
+            throw SottoError("Sotto named an input before resolving the system default")
+        }
+        first("Headphones")
+        guard session.state == .preparing, session.microphoneName == "Headphones" else {
+            throw SottoError("The waiting indicator missed the resolved microphone")
+        }
+        try recorder.signal()
+        first("Another input")
+        guard session.state == .recording, session.microphoneName == "Headphones",
+              !session.message.contains("Headphones") else {
+            throw SottoError("The recording label changed inputs or exposed the device in the status log")
+        }
+        await session.cancel()
+        guard session.microphoneName == nil else { throw SottoError("The microphone label remained after stopping") }
+        await session.begin()
+        guard let second = recorder.onSelected else { throw SottoError("Missing replacement input callback") }
+        second("Built-in\nmicrophone")
+        first("Headphones")
+        guard labels == ["Headphones", "Built-in microphone"], session.microphoneName == "Built-in microphone" else {
+            throw SottoError("A stale callback replaced the new system microphone label")
+        }
+        await session.finish()
+        second("Built-in microphone")
+        guard session.microphoneName == nil, labels.count == 2 else {
+            throw SottoError("A cancelled startup restored a stale microphone label")
+        }
     }
 
     @MainActor private static func delayedMicrophone(in root: URL) async throws {
@@ -111,8 +151,12 @@ struct GroqClient {
         recorder.waitForSignal = true
         await session.begin()
         guard session.state == .preparing, session.activeRecordingID == nil,
-              recorder.microphone == config.microphone, let stale = recorder.onReady else {
+              recorder.microphone == config.microphone, let stale = recorder.onReady, let select = recorder.onSelected else {
             throw SottoError("Sotto reported recording before the selected microphone delivered audio")
+        }
+        select("Renamed headset")
+        guard session.microphoneName == "Renamed headset" else {
+            throw SottoError("The saved label hid the current microphone name")
         }
         await session.finish()
         guard session.state == .idle, recorder.stopCount == 1,

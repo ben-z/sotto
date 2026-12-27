@@ -7,6 +7,9 @@ public final class Session: ObservableObject {
     @Published public private(set) var state: State = .idle
     @Published public private(set) var message = "Ready"
     @Published public private(set) var lastTranscript = ""
+    /// Display only. Device names can contain personal information.
+    public private(set) var microphoneName: String?
+    public var onMicrophoneSelected: (() -> Void)?
     public var onChange: (() -> Void)?
     public var onTranscript: ((String) throws -> Void)?
     public let configuration: Configuration
@@ -28,6 +31,7 @@ public final class Session: ObservableObject {
     }
 
     private func change(_ state: State, _ message: String) {
+        if state != .preparing && state != .recording { microphoneName = nil }
         self.state = state; self.message = message; onChange?()
     }
 
@@ -46,7 +50,11 @@ public final class Session: ObservableObject {
             record = note
             setDeadline(after: Configuration.microphoneStartTimeout, error: "No microphone signal. Check that your microphone is connected and unmuted, or choose another input in Sotto Settings.")
             try recorder.startDictation(at: archive.audioURL(note), bitRate: configuration.audioBitRate,
-                                       microphone: configuration.microphone, onReady: { [weak self] in
+                                       microphone: configuration.microphone, onSelected: { [weak self] name in
+                guard let self, self.state == .preparing, self.record?.id == note.id else { return }
+                self.microphoneName = name.split(whereSeparator: \.isNewline).joined(separator: " ")
+                self.onMicrophoneSelected?()
+            }, onReady: { [weak self] in
                 self?.microphoneReady(for: note)
             }, onStop: { [weak self] error in
                 self?.recorderStopped(id: note.id, error: error)
