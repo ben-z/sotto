@@ -40,7 +40,7 @@ Recordings stay in your chosen local folder. Edit titles and notes, retranscribe
 
 Place the cursor where you want the text, **hold Control + Command + S** and **wait for REC**. Speak, then release. Sotto transcribes in English by default and pastes into the active app. Keep that app in front while transcription finishes. If focus changes, your text stays on the clipboard for manual paste.
 
-Look at the **top center of the display where your pointer was when you pressed the shortcut**, just below the camera notch on Macs that have one. The indicator does not take focus or intercept clicks.
+Look at the **top center of the display where your pointer was when you pressed the shortcut**, just below the camera notch on Macs that have one. The indicator does not take focus or intercept clicks. As soon as Sotto selects an input, its name appears beside **Waiting for mic** and stays beside **REC**. Open the bird menu to see the full name.
 
 | State | What to look for |
 | --- | --- |
@@ -49,14 +49,14 @@ Look at the **top center of the display where your pointer was when you pressed 
 | Finishing | Three blue segments while Sotto closes the recording and transcribes it. |
 | Ready | The light disappears. The bird remains in the menu bar. |
 
-<img src="docs/images/indicator-guide.png" alt="Hold the shortcut, wait for the amber ring to change to a coral dot and REC, then speak. Release to transcribe." width="760">
+<img src="docs/images/indicator-guide.png" alt="Hold the shortcut. Waiting for mic and REC both show AirPods Pro as the input. Speak when REC appears, then release to transcribe." width="760">
 
 <details>
 <summary>See the small indicator in context</summary>
 
 **Recording** — a crop of the top of the display:
 
-<img src="docs/images/recording.png" alt="The REC indicator at the top center of the display above a demo note." width="760">
+<img src="docs/images/recording.png" alt="The REC indicator shows the active microphone, AirPods Pro, at the top center of the display." width="760">
 
 **Transcribing** — the same position, with three blue segments:
 

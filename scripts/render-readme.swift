@@ -21,19 +21,21 @@ import SottoCore
         }
         text("Wait for REC before you speak", x: 26, y: 257, size: 21, bold: true)
         text("Look at the top center of your display, just below the camera notch if your Mac has one.", x: 26, y: 233)
+        let exampleMicrophone = "AirPods Pro"
         let steps: [(Session.State, String, String)] = [
             (.preparing, "Hold the shortcut", "Wait for a microphone signal."),
             (.recording, "Speak", "Sotto is recording your voice."),
             (.transcribing, "Release the shortcut", "Sotto is preparing your text.")
         ]
         for (i, entry) in steps.enumerated() {
-            let center = Double(i) * 246 + 134
+            let center = Double(i) * 240 + 144
             let light = RecordingLight(frame: RecordingLight.frameRect)
-            light.state = entry.0
+            light.update(entry.0, microphoneName: entry.0 == .transcribing ? nil : exampleMicrophone)
             NSGraphicsContext.saveGraphicsState()
             let transform = NSAffineTransform()
-            transform.translateX(by: center - light.bounds.midX * 1.75, yBy: entry.0 == .transcribing ? 134 : 148)
-            transform.scale(by: 1.75)
+            let scale = 1.2
+            transform.translateX(by: center - light.bounds.midX * scale, yBy: entry.0 == .transcribing ? 144 : 154)
+            transform.scale(by: scale)
             transform.concat()
             light.draw(light.bounds)
             NSGraphicsContext.restoreGraphicsState()
@@ -83,7 +85,7 @@ import SottoCore
             backdrop.contentView?.addSubview(note)
             backdrop.orderFrontRegardless()
             let indicator = RecordingIndicator()
-            indicator.update(.recording)
+            indicator.update(.recording, microphoneName: exampleMicrophone)
             let region = "\(Int(screen.frame.midX - 380)),\(Int(NSScreen.screens[0].frame.maxY - screen.frame.maxY + screen.safeAreaInsets.top)),760,140"
             func captureEdge(_ name: String) {
                 let shot = Process(); shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -93,10 +95,10 @@ import SottoCore
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 captureEdge("recording.png")
-                indicator.update(.transcribing)
+                indicator.update(.transcribing, microphoneName: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     captureEdge("transcribing.png")
-                    indicator.update(.idle); backdrop.close()
+                    indicator.update(.idle, microphoneName: nil); backdrop.close()
                     print("Rendered indicator guide and captured native Settings, recording, and transcription states")
                     NSApp.stop(nil)
                     NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: true)

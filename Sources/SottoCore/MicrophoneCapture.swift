@@ -88,10 +88,15 @@ final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         self.onFailure = onFailure
     }
 
-    func start(at url: URL, bitRate: Int, microphone: Microphone?) {
+    func start(at url: URL, bitRate: Int, microphone: Microphone?,
+               onSelected: @escaping @MainActor @Sendable (String) -> Void) {
         queue.async { [self] in
             do {
                 let device = try Microphone.resolve(microphone)
+                // Opening a Bluetooth device can block. Queue its name first, on the
+                // same queue as the ready event, to preserve their order.
+                let name = device.localizedName
+                DispatchQueue.main.async { onSelected(name) }
                 let input = try AVCaptureDeviceInput(device: device)
                 let output = AVCaptureAudioDataOutput()
                 let session = AVCaptureSession()
@@ -117,7 +122,7 @@ final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         guard session != nil, failure == nil, let file else { return }
         do {
             if try file.append(samples) {
-                Task { @MainActor in onReady() }
+                DispatchQueue.main.async { [self] in onReady() }
             }
         } catch { fail(error) }
     }

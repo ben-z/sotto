@@ -29,13 +29,14 @@ public final class Recorder: NSObject, AVAudioRecorderDelegate {
     }
 
     func startDictation(at url: URL, bitRate: Int, microphone: Microphone?,
+                        onSelected: @escaping @MainActor @Sendable (String) -> Void,
                         onReady: @escaping @MainActor @Sendable () -> Void,
                         onStop: @escaping @MainActor @Sendable (String?) -> Void) throws {
         #if os(macOS)
         guard capture == nil else { throw SottoError("Already recording.") }
         let capture = MicrophoneCapture(onReady: onReady, onFailure: onStop)
         self.capture = capture
-        capture.start(at: url, bitRate: bitRate, microphone: microphone)
+        capture.start(at: url, bitRate: bitRate, microphone: microphone, onSelected: onSelected)
         #else
         onUnexpectedStop = onStop
         try start(at: url, bitRate: bitRate)

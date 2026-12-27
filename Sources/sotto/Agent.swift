@@ -203,6 +203,7 @@ final class Agent: NSObject, NSApplicationDelegate {
 
     private func connectSession() {
         session.onChange = { [weak self] in self?.update() }
+        session.onMicrophoneSelected = { [weak self] in self?.updateIndicators() }
         session.onTranscript = { [weak self] text in try self?.deliver(text) }
     }
 
@@ -222,14 +223,15 @@ final class Agent: NSObject, NSApplicationDelegate {
     func updateMenu(state: Session.State, hasTranscript: Bool) {
         switch state {
         case .idle: statusLine.title = "Ready · " + Hotkey.displayName(session.configuration)
-        case .preparing: statusLine.title = "Waiting for microphone…"
-        case .recording: statusLine.title = "Recording…"
+        case .preparing: statusLine.title = "Waiting for mic"
+        case .recording: statusLine.title = "Recording"
         case .stopping: statusLine.title = "Stopping microphone…"
         case .transcribing: statusLine.title = "Transcribing…"
         case .error: statusLine.title = "Needs attention"
         }
-        statusLine.isHidden = state == .idle || state == .recording
-        statusLine.toolTip = session.message
+        if let name = session.microphoneName { statusLine.title += " · \(name)" }
+        statusLine.isHidden = state == .idle
+        statusLine.toolTip = session.microphoneName == nil ? session.message : statusLine.title
         let capturing = state == .recording || state == .preparing
         recordingAction?.title = capturing ? "Stop Recording" : "Start Recording · " + Hotkey.displayName(session.configuration)
         recordingAction?.isHidden = state == .stopping || state == .transcribing
@@ -237,21 +239,25 @@ final class Agent: NSObject, NSApplicationDelegate {
         copyAction?.isEnabled = hasTranscript
     }
 
-    private func update() {
-        recordingsWindow?.refresh()
+    private func updateIndicators() {
+        updateMenu(state: session.state, hasTranscript: !session.lastTranscript.isEmpty)
         if let item {
             artwork?.apply(SottoStatusArtwork.State(rawValue: session.state.rawValue)!, to: item)
             item.button?.imagePosition = .imageLeading
-            item.button?.setAccessibilityValue(session.message)
+            item.button?.setAccessibilityValue(statusLine.toolTip)
+            item.button?.toolTip = statusLine.toolTip
         }
-        updateMenu(state: session.state, hasTranscript: !session.lastTranscript.isEmpty)
-        item?.button?.toolTip = session.message
         switch session.state {
         case .preparing: item?.button?.title = " WAIT"
         case .recording: item?.button?.title = " REC"
         default: item?.button?.title = ""
         }
-        indicator.update(session.state)
+        indicator.update(session.state, microphoneName: session.microphoneName)
+    }
+
+    private func update() {
+        recordingsWindow?.refresh()
+        updateIndicators()
         settingsWindow?.showIssue(session.state == .error ? session.message : nil)
         AppLog.shared.record(session.state == .error ? session.message : "\(session.state.rawValue): \(session.message)", error: session.state == .error)
         do { try JSONFile.write(["state": session.state.rawValue, "message": session.message], to: Paths.status) }
