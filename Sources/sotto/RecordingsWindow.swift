@@ -56,7 +56,7 @@ final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var worker: Task<Void, Never>?
     private var needsRefresh = false
     init(library: NoteLibrary, session: Session) { self.library = library; self.session = session }
-    var busy: Bool { loading || working || editing || [.preparing, .recording, .transcribing].contains(session.state) }
+    var busy: Bool { loading || working || editing || (session.state != .idle && session.state != .error) }
     func refresh() {
         needsRefresh = true
         if [.preparing, .recording].contains(session.state) { stop() }

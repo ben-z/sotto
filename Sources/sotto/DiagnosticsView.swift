@@ -7,7 +7,7 @@ import SottoCore
 final class DiagnosticsView: NSView {
     private let selectedModel: () -> String
     private let needsAccessibility: () -> Bool
-    private let issue = NSTextField(wrappingLabelWithString: "The last action failed. Open Logs for details.")
+    private let issue = NSTextField(wrappingLabelWithString: "")
     private let readiness = NSTextField(wrappingLabelWithString: "")
     private var connectionVerified = false
     private var replacingKey = false
@@ -86,7 +86,10 @@ final class DiagnosticsView: NSView {
     private func separator() -> NSBox { let box = NSBox(); box.boxType = .separator; return box }
     private func row(_ views: [NSView]) -> NSStackView { let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; return row }
 
-    func showIssue(_ visible: Bool) { issue.isHidden = !visible }
+    func showIssue(_ error: String?) {
+        issue.isHidden = error == nil
+        if let error { issue.stringValue = error }
+    }
 
     @objc func refresh() {
         let storage = GroqKeychain.storageStatus()

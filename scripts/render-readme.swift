@@ -19,20 +19,32 @@ import SottoCore
         func text(_ value: String, x: Double, y: Double, size: Double = 14, bold: Bool = false) {
             (value as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular), .foregroundColor: NSColor(calibratedWhite: 0.18, alpha: 1)])
         }
-        text("Look at the top center of your display", x: 26, y: 257, size: 21, bold: true)
-        text("Below the camera notch, if your Mac has one. The light never takes focus.", x: 26, y: 233)
-        for (i, entry) in [(Session.State.preparing, "Preparing", "Microphone is starting", "Small amber light"), (.recording, "Recording", "Keep holding the shortcut", "Solid coral light + REC"), (.transcribing, "Transcribing", "Release; text is on its way", "Three blue segments")].enumerated() {
-            let x = Double(i) * 246 + 26
-            text(entry.1, x: x, y: 192, size: 17, bold: true)
-            let light = RecordingLight(frame: NSRect(x: 0, y: 0, width: 64, height: 8)); light.state = entry.0
+        text("Wait for REC before you speak", x: 26, y: 257, size: 21, bold: true)
+        text("Look at the top center of your display, just below the camera notch if your Mac has one.", x: 26, y: 233)
+        let steps: [(Session.State, String, String)] = [
+            (.preparing, "Hold the shortcut", "Wait for a microphone signal."),
+            (.recording, "Speak", "Sotto is recording your voice."),
+            (.transcribing, "Release the shortcut", "Sotto is preparing your text.")
+        ]
+        for (i, entry) in steps.enumerated() {
+            let center = Double(i) * 246 + 134
+            let light = RecordingLight(frame: RecordingLight.frameRect)
+            light.state = entry.0
             NSGraphicsContext.saveGraphicsState()
-            let transform = NSAffineTransform(); transform.translateX(by: x, yBy: 145); transform.scale(by: 3); transform.concat()
+            let transform = NSAffineTransform()
+            transform.translateX(by: center - light.bounds.midX * 1.75, yBy: entry.0 == .transcribing ? 134 : 148)
+            transform.scale(by: 1.75)
+            transform.concat()
             light.draw(light.bounds)
             NSGraphicsContext.restoreGraphicsState()
-            text(entry.3, x: x, y: 118)
-            text(entry.2, x: x, y: 96, size: 12)
+            func caption(_ string: String, y: CGFloat, font: NSFont) {
+                let label = NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: NSColor(calibratedWhite: 0.18, alpha: 1)])
+                label.draw(at: NSPoint(x: center - label.size().width / 2, y: y))
+            }
+            caption(entry.1, y: 105, font: .systemFont(ofSize: 17, weight: .semibold))
+            caption(entry.2, y: 82, font: .systemFont(ofSize: 13))
         }
-        text("Enlarged 3× for clarity. At rest, the light disappears; the bird stays in the menu bar.", x: 26, y: 32, size: 13)
+        text("Indicators shown enlarged. The light disappears when Sotto finishes.", x: 26, y: 26, size: 13)
         guide.unlockFocus()
         try save(guide, "indicator-guide.png")
 
@@ -42,6 +54,16 @@ import SottoCore
         settings.window?.makeFirstResponder(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             guard let window = settings.window else { fatalError("Settings window missing") }
+            // A Bluetooth device name can contain its owner's name.
+            @MainActor func maskMicrophone(in view: NSView) -> Bool {
+                if let picker = view as? NSPopUpButton, picker.accessibilityLabel() == "Microphone" {
+                    picker.selectedItem!.title = "System default · MacBook Microphone"
+                    return true
+                }
+                return view.subviews.contains { maskMicrophone(in: $0) }
+            }
+            guard maskMicrophone(in: window.contentView!) else { fatalError("Microphone setting missing") }
+            window.display()
             let capture = Process()
             capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), output.appendingPathComponent("settings.png").path]
@@ -53,7 +75,7 @@ import SottoCore
             let backdrop = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             backdrop.backgroundColor = NSColor(srgbRed: 0.97, green: 0.96, blue: 0.94, alpha: 1)
             backdrop.isReleasedWhenClosed = false
-            let note = NSTextField(labelWithString: "A small light. Your workspace stays yours.")
+            let note = NSTextField(labelWithString: "Sotto records without taking focus.")
             note.font = .systemFont(ofSize: 18)
             note.textColor = .secondaryLabelColor
             note.alignment = .center

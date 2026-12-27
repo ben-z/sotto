@@ -25,6 +25,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
     private let language = NSPopUpButton()
     private let model = NSPopUpButton()
     private let mode = NSPopUpButton()
+    private let microphone = NSPopUpButton()
     private let shortcut: ShortcutButton
     private let paste = NSButton(checkboxWithTitle: "Paste into the active app", target: nil, action: nil)
     private let automaticUpdates = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
@@ -62,6 +63,15 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
         addChoice(mode, "Hold to record, release to transcribe", "hold")
         addChoice(mode, "Press to start, press again to stop", "toggle")
         select(mode, configuration.hotkeyMode)
+        microphone.setAccessibilityLabel("Microphone")
+        microphone.toolTip = "Choose the built-in microphone to avoid waiting for Bluetooth headphones. This only changes Sotto’s input."
+        microphone.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        microphone.lineBreakMode = .byTruncatingMiddle
+        microphone.autoenablesItems = false
+        microphone.target = self
+        microphone.action = #selector(chooseMicrophone)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshMicrophones), name: NSPopUpButton.willPopUpNotification, object: microphone)
+        refreshMicrophones()
         automaticUpdates.state = configuration.automaticUpdateChecks ? .on : .off
         automaticUpdates.target = self; automaticUpdates.action = #selector(optionsChanged)
         automaticUpdates.toolTip = "Checks GitHub at launch and daily. Updates appear in the Sotto menu; downloads are manual."
@@ -109,6 +119,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
             settingRow("Model", control: model, caption: d.model, matches: { $0.model == d.model }, reset: { $0.model = d.model }),
             settingRow("Shortcut", control: shortcut, caption: Hotkey.displayName(d), matches: { $0.hotkeyKeyCode == d.hotkeyKeyCode && $0.hotkeyModifiers == d.hotkeyModifiers }, reset: { $0.hotkeyKeyCode = d.hotkeyKeyCode; $0.hotkeyModifiers = d.hotkeyModifiers }),
             settingRow("Recording mode", control: mode, caption: "Hold to record", matches: { $0.hotkeyMode == d.hotkeyMode }, reset: { $0.hotkeyMode = d.hotkeyMode }),
+            settingRow("Microphone", control: microphone, caption: "Follow macOS sound input", matches: { $0.microphone == d.microphone }, reset: { $0.microphone = d.microphone }),
             settingRow("Recordings", control: folderRow, caption: "~/Documents/Sotto", matches: { $0.recordingsURL.standardizedFileURL == d.recordingsURL.standardizedFileURL }, reset: { $0.recordingsDirectory = d.recordingsDirectory }),
             settingRow("Output", control: paste, caption: "Paste into the active app", matches: { $0.paste == d.paste }, reset: { $0.paste = d.paste }),
             settingRow("Text", control: trim, caption: "Trim surrounding whitespace", matches: { $0.trimWhitespace == d.trimWhitespace }, reset: { $0.trimWhitespace = d.trimWhitespace }),
@@ -124,7 +135,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
         grid.column(at: 2).xPlacement = .trailing
         grid.yPlacement = .center
 
-        let description = NSTextField(wrappingLabelWithString: "Overrides are values that differ from the defaults. Changes and resets apply only when you save. Existing recordings and your API key are kept.")
+        let description = NSTextField(wrappingLabelWithString: "Changes apply when you save. Resets keep your recordings and API key.")
         description.textColor = .secondaryLabelColor
         resetAll.target = self; resetAll.action = #selector(resetAllSettings)
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
@@ -151,8 +162,14 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         let content = window.contentView!
-        let general = NSView()
-        general.addSubview(stack)
+        let general = NSScrollView()
+        general.hasVerticalScroller = true
+        general.autohidesScrollers = true
+        general.drawsBackground = false
+        let document = SettingsDocument()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        general.documentView = document
         diagnostics = DiagnosticsView(model: { [weak self] in
             guard let self else { return configuration.model }; return self.value(self.model)
         }, needsAccessibility: { [weak self] in self?.paste.state == .on })
@@ -165,10 +182,13 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
             view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: general.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: general.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: general.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: general.bottomAnchor, constant: -16),
+            document.widthAnchor.constraint(equalTo: general.contentView.widthAnchor),
+            document.leadingAnchor.constraint(equalTo: general.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: general.contentView.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -16),
             grid.widthAnchor.constraint(equalTo: stack.widthAnchor),
             description.widthAnchor.constraint(equalTo: stack.widthAnchor),
             separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -196,16 +216,50 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
     }
     private func value(_ control: NSPopUpButton) -> String { control.selectedItem!.representedObject as! String }
 
+    @objc private func refreshMicrophones() {
+        let devices = Microphone.available.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+        let groups = Dictionary(grouping: devices, by: \.name)
+        func title(_ device: Microphone) -> String {
+            if let matches = groups[device.name], matches.count > 1, let index = matches.firstIndex(of: device) {
+                return "\(index + 1) · \(device.name)"
+            }
+            return device.name
+        }
+
+        microphone.removeAllItems()
+        if let current = Microphone.systemDefault {
+            microphone.addItem(withTitle: "System default · \(title(current))")
+        } else {
+            microphone.addItem(withTitle: "System default · No input")
+        }
+        for input in devices {
+            let item = microphone.menu!.addItem(withTitle: title(input), action: nil, keyEquivalent: "")
+            item.representedObject = input
+            if input.id == draft.microphone?.id { microphone.select(item) }
+        }
+        if let selected = draft.microphone, !devices.contains(where: { $0.id == selected.id }) {
+            let item = microphone.menu!.addItem(withTitle: "Unavailable · \(selected.name)", action: nil, keyEquivalent: "")
+            item.representedObject = selected
+            item.isEnabled = false
+            microphone.select(item)
+        }
+    }
+
+    @objc private func chooseMicrophone() {
+        draft.microphone = microphone.selectedItem!.representedObject as! Microphone?
+        updateButtons()
+    }
+
     func captureCurrentShortcut() -> Bool {
         guard window?.isKeyWindow == true, shortcut.recording else { return false }
         shortcut.capture(original)
         return true
     }
 
-    func showIssue(_ visible: Bool) { diagnostics.showIssue(visible) }
+    func showIssue(_ error: String?) { diagnostics.showIssue(error) }
 
     func present(showStatus: Bool = false, error: String? = nil) {
-        diagnostics.showIssue(error != nil)
+        diagnostics.showIssue(error)
         diagnostics.refresh()
         if showStatus { tabs.selectTabViewItem(at: 1) }
         tabView(tabs, didSelect: tabs.selectedTabViewItem)
@@ -267,6 +321,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
         automaticUpdates.state = config.automaticUpdateChecks ? .on : .off
         select(language, config.language ?? "")
         select(model, config.model); select(mode, config.hotkeyMode)
+        refreshMicrophones()
         paste.state = config.paste ? .on : .off
         trim.state = config.trimWhitespace ? .on : .off
         folder.stringValue = config.recordingsDirectory; folder.toolTip = config.recordingsDirectory
@@ -341,10 +396,15 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
         let contentHeight = window.contentRect(forFrameRect: frame).height
         frame.origin.y += contentHeight - height
         frame.size.height += height - contentHeight
+        if let screen = window.screen {
+            frame.size.height = min(frame.height, screen.visibleFrame.height)
+            frame.origin.y = max(frame.minY, screen.visibleFrame.minY)
+        }
         window.setFrame(frame, display: true)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        refreshMicrophones()
         diagnostics.refresh()
     }
     func windowWillClose(_ notification: Notification) {
@@ -353,4 +413,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTabViewDeleg
         NSApp.setActivationPolicy(.accessory)
         didClose()
     }
+}
+
+private final class SettingsDocument: NSView {
+    override var isFlipped: Bool { true }
 }

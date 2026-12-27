@@ -38,31 +38,31 @@ Recordings stay in your chosen local folder. Edit titles and notes, retranscribe
 
 ## Record a thought
 
-Place the cursor where you want the text, **hold Control + Command + S**, speak, then release. Sotto transcribes in English by default and pastes into the active app. Keep that app in front while transcription finishes; if focus changes, your text stays on the clipboard for manual paste.
+Place the cursor where you want the text, **hold Control + Command + S** and **wait for REC**. Speak, then release. Sotto transcribes in English by default and pastes into the active app. Keep that app in front while transcription finishes. If focus changes, your text stays on the clipboard for manual paste.
 
-The indicator is deliberately small: look at the **top center of the display where your pointer was when recording began**, just below the camera notch on Macs that have one. It does not take focus or intercept clicks.
+Look at the **top center of the display where your pointer was when you pressed the shortcut**, just below the camera notch on Macs that have one. The indicator does not take focus or intercept clicks.
 
 | State | What to look for |
 | --- | --- |
-| Preparing | A small amber light while the microphone starts. |
-| Recording | A continuous coral light. **REC** also appears beside the bird in the menu bar. |
-| Transcribing | Three blue segments. The microphone has stopped; wait for the text. |
+| Preparing | An amber ring and **Waiting for mic**. The menu bar says **WAIT**. |
+| Recording | A coral dot and **REC**. Sotto has received a signal and started saving audio. |
+| Finishing | Three blue segments while Sotto closes the recording and transcribes it. |
 | Ready | The light disappears. The bird remains in the menu bar. |
 
-<img src="docs/images/indicator-guide.png" alt="Enlarged guide: amber dot for preparing, continuous coral line for recording, three blue segments for transcribing." width="760">
+<img src="docs/images/indicator-guide.png" alt="Hold the shortcut, wait for the amber ring to change to a coral dot and REC, then speak. Release to transcribe." width="760">
 
 <details>
 <summary>See the small indicator in context</summary>
 
 **Recording** — a crop of the top of the display:
 
-<img src="docs/images/recording.png" alt="The actual recording indicator is a tiny coral line at the top center, above a demo note." width="760">
+<img src="docs/images/recording.png" alt="The REC indicator at the top center of the display above a demo note." width="760">
 
 **Transcribing** — the same position, with three blue segments:
 
 <img src="docs/images/transcribing.png" alt="The actual transcription indicator is three small blue segments at the top center." width="760">
 
-These captures use Sotto’s real indicator over a demo background. The guide above enlarges the drawing 3×; the screen crops retain its proportions. No microphone audio was used to create them.
+These captures use Sotto’s real indicator over a demo background. The guide above enlarges the indicator. No microphone audio was used to create these images.
 
 </details>
 
@@ -71,6 +71,10 @@ Click the bird to see the current state, stop or cancel a recording, copy the la
 ## Make it yours
 
 Open **Settings…** from the menu. Choose your language, Whisper model, recording folder, recording duration, toggle or hold mode, auto-paste, and whitespace trimming. To change the shortcut, click it and press a new combination; Escape cancels shortcut entry.
+
+**Settings → Microphone** follows the macOS input by default. To skip the Bluetooth microphone startup delay, select your Mac’s built-in microphone and choose **Save Changes**. You can keep listening through your headphones. This choice applies only to Sotto. If a selected microphone is unavailable, reconnect it or choose another input.
+
+Some headsets deliver digital silence while starting. Sotto keeps the first audio buffer with a signal and all subsequent pauses. Releasing the shortcut before a signal arrives stops the attempt without a transcription. If the microphone stays silent for 10 seconds, Sotto stops and asks you to check the input.
 
 The recording limit defaults to **3 hours**. Set **Recording limit** to 1–86,400 seconds (up to 24 hours), or edit `maxRecordingSeconds` in the configuration file. Existing saved limits are preserved; use the row’s **Reset** button to adopt the new default.
 
@@ -81,7 +85,7 @@ Each editable setting shows its default and marks overrides. **Reset** changes o
 <details>
 <summary>Settings screenshot</summary>
 
-<img src="docs/images/settings.png" alt="Native Sotto Settings showing English, hold-to-record, auto-paste, quiet update checks, and per-setting Reset buttons." width="580">
+<img src="docs/images/settings.png" alt="Native Sotto Settings showing the microphone picker, hold-to-record, auto-paste, and per-setting Reset buttons." width="580">
 
 Native development UI captured with example paths. See [how the images are generated](docs/images/README.md).
 

@@ -5,13 +5,14 @@ import AppKit
 @MainActor
 final class SottoStatusArtwork {
     enum State: String, CaseIterable {
-        case idle, preparing, recording, transcribing, error
+        case idle, preparing, recording, stopping, transcribing, error
 
         var description: String {
             switch self {
             case .idle: "Ready — hold Control–Command–S to record"
             case .preparing: "Preparing microphone"
             case .recording: "Recording — release the shortcut to finish"
+            case .stopping: "Stopping microphone"
             case .transcribing: "Transcribing"
             case .error: "Needs attention — open Sotto for details"
             }

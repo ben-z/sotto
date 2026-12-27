@@ -6,8 +6,19 @@ public struct SottoError: LocalizedError, Sendable {
     public var errorDescription: String? { message }
 }
 
+public struct Microphone: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 public struct Configuration: Codable, Sendable, Equatable {
     public static let historyPageSize = 50
+    public static let microphoneStartTimeout: Duration = .seconds(10)
     public static let defaultMaxRecordingSeconds: Double = 3 * 60 * 60
     public static let recordingSecondsRange: ClosedRange<Double> = 1...(24 * 60 * 60)
     public var recordingsDirectory: String
@@ -21,11 +32,12 @@ public struct Configuration: Codable, Sendable, Equatable {
     public var hotkeyMode = "hold" // or toggle
     public var maxRecordingSeconds: Double = Self.defaultMaxRecordingSeconds
     public var audioBitRate = 32000
+    public var microphone: Microphone?
 
     public init(recordingsDirectory: String) { self.recordingsDirectory = recordingsDirectory }
 
     private enum CodingKeys: String, CodingKey {
-        case recordingsDirectory, model, language, paste, hotkeyKeyCode, hotkeyModifiers, hotkeyMode, maxRecordingSeconds, audioBitRate, trimWhitespace, automaticUpdateChecks
+        case recordingsDirectory, model, language, paste, hotkeyKeyCode, hotkeyModifiers, hotkeyMode, maxRecordingSeconds, audioBitRate, microphone, trimWhitespace, automaticUpdateChecks
     }
 
     public init(from decoder: Decoder) throws {
@@ -39,6 +51,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         hotkeyMode = try values.decode(String.self, forKey: .hotkeyMode)
         maxRecordingSeconds = try values.decodeIfPresent(Double.self, forKey: .maxRecordingSeconds) ?? Self.defaultMaxRecordingSeconds
         audioBitRate = try values.decode(Int.self, forKey: .audioBitRate)
+        microphone = try values.decodeIfPresent(Microphone.self, forKey: .microphone)
         automaticUpdateChecks = try values.decodeIfPresent(Bool.self, forKey: .automaticUpdateChecks) ?? true
         trimWhitespace = try values.decodeIfPresent(Bool.self, forKey: .trimWhitespace) ?? true
     }
@@ -58,6 +71,9 @@ public struct Configuration: Codable, Sendable, Equatable {
         }
         guard (16000...128000).contains(audioBitRate) else {
             throw SottoError("Audio bitrate must be between 16,000 and 128,000.")
+        }
+        if let microphone, microphone.id.isEmpty || microphone.name.isEmpty {
+            throw SottoError("The selected microphone needs a device ID and name.")
         }
         if let language, language.count != 2 || !language.allSatisfy({ $0.isASCII && $0.isLowercase }) {
             throw SottoError("language must be a two-letter lowercase ISO code, or null for detection.")

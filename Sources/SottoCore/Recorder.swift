@@ -5,6 +5,9 @@ import Foundation
 public final class Recorder: NSObject, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
     public var onUnexpectedStop: ((String?) -> Void)?
+    #if os(macOS)
+    private var capture: MicrophoneCapture?
+    #endif
     public override init() { super.init() }
 
     public static func requestPermission() async -> Bool {
@@ -15,6 +18,41 @@ public final class Recorder: NSObject, AVAudioRecorderDelegate {
         #endif
     }
 
+    nonisolated static func settings(bitRate: Int) -> [String: Any] {
+        [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 16000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: bitRate,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+    }
+
+    func startDictation(at url: URL, bitRate: Int, microphone: Microphone?,
+                        onReady: @escaping @MainActor @Sendable () -> Void,
+                        onStop: @escaping @MainActor @Sendable (String?) -> Void) throws {
+        #if os(macOS)
+        guard capture == nil else { throw SottoError("Already recording.") }
+        let capture = MicrophoneCapture(onReady: onReady, onFailure: onStop)
+        self.capture = capture
+        capture.start(at: url, bitRate: bitRate, microphone: microphone)
+        #else
+        onUnexpectedStop = onStop
+        try start(at: url, bitRate: bitRate)
+        onReady()
+        #endif
+    }
+
+    func stopDictation() async throws -> Double? {
+        #if os(macOS)
+        guard let capture else { throw SottoError("No active recording.") }
+        defer { self.capture = nil }
+        return try await capture.stop()
+        #else
+        return try stop()
+        #endif
+    }
+
     public func start(at url: URL, bitRate: Int) throws {
         guard recorder == nil else { throw SottoError("Already recording.") }
         #if os(iOS)
@@ -22,13 +60,7 @@ public final class Recorder: NSObject, AVAudioRecorderDelegate {
         try AVAudioSession.sharedInstance().setActive(true)
         #endif
         do {
-            let value = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 16000,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: bitRate,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
-            ])
+            let value = try AVAudioRecorder(url: url, settings: Self.settings(bitRate: bitRate))
             value.delegate = self
             guard value.record() else { throw SottoError("Microphone recording could not start at \(url.path).") }
             recorder = value
