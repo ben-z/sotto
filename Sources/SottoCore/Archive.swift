@@ -60,10 +60,14 @@ public struct Archive: Sendable {
         try FileManager.default.removeItem(at: probe)
     }
 
-    public func newRecord(model: String, language: String?, prompt: String, contextTerms: [String]) throws -> RecordingRecord {
+    func pendingRecord(model: String, language: String?, prompt: String, contextTerms: [String]) -> RecordingRecord {
         let date = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let id = "\(date)-\(UUID().uuidString.lowercased())"
-        let record = RecordingRecord(id: id, model: model, language: language, prompt: prompt, contextTerms: contextTerms, audioFile: "\(id).m4a")
+        return RecordingRecord(id: id, model: model, language: language, prompt: prompt, contextTerms: contextTerms, audioFile: "\(id).m4a")
+    }
+
+    public func newRecord(model: String, language: String?, prompt: String, contextTerms: [String]) throws -> RecordingRecord {
+        let record = pendingRecord(model: model, language: language, prompt: prompt, contextTerms: contextTerms)
         try save(record)
         return record
     }

@@ -205,7 +205,7 @@ def main():
                 current = state()
                 if current == 'idle':
                     break
-                if current not in ('recording', 'transcribing'):
+                if current not in ('recording', 'stopping', 'transcribing'):
                     raise RuntimeError(f'Unexpected app state: {current}')
                 if time.monotonic() >= deadline:
                     raise RuntimeError('Transcription timed out; no successful benchmark will be published.')

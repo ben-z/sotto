@@ -5,7 +5,7 @@ import SottoCore
 @MainActor
 final class RecordingIndicator {
     private let panel: NSPanel
-    private let light = RecordingLight(frame: NSRect(x: 0, y: 0, width: 64, height: 8))
+    private let light = RecordingLight(frame: RecordingLight.frameRect)
 
     init() {
         panel = NSPanel(contentRect: light.bounds, styleMask: [.borderless, .nonactivatingPanel],
@@ -24,12 +24,12 @@ final class RecordingIndicator {
     }
 
     func update(_ state: Session.State) {
-        guard state == .preparing || state == .recording || state == .transcribing else {
+        guard state != .idle && state != .error else {
             panel.orderOut(nil)
             return
         }
         light.state = state
-        panel.setAccessibilityLabel("Sotto: \(state.rawValue)")
+        panel.setAccessibilityLabel(state == .preparing ? "Sotto waiting for microphone" : "Sotto \(state.rawValue)")
         // Position once per recording; no cursor tracking or screen polling.
         // safeAreaInsets keeps the light below a physical camera notch. Using
         // frame rather than visibleFrame avoids moving with an auto-hidden Dock.
@@ -46,34 +46,49 @@ final class RecordingIndicator {
 
 @MainActor
 final class RecordingLight: NSView {
+    static let frameRect = NSRect(x: 0, y: 0, width: 124, height: 24)
     var state: Session.State = .preparing { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
-        // A hairline surround preserves contrast against light/dark content.
-        // Only 60 x 6 points are painted; the rest is transparent.
-        let surround = NSBezierPath(roundedRect: NSRect(x: 2, y: 1, width: 60, height: 6), xRadius: 3, yRadius: 3)
-        NSColor(calibratedWhite: 0.06, alpha: 0.88).setFill()
-        surround.fill()
-        NSColor(calibratedWhite: 1, alpha: 0.22).setStroke()
-        surround.lineWidth = 0.5
-        surround.stroke()
-
         switch state {
-        case .recording:
-            // Continuous light = microphone is open.
-            NSColor(srgbRed: 1, green: 0.35, blue: 0.31, alpha: 1).setFill()
-            capsule(x: 5, width: 54)
-        case .transcribing:
-            // Broken light = recording stopped and the request is running.
+        case .preparing, .recording:
+            let waiting = state == .preparing
+            let label = NSAttributedString(string: waiting ? "Waiting for mic" : "REC", attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor.white
+            ])
+            let size = label.size()
+            let width = ceil(size.width) + 32
+            let pill = NSRect(x: floor(bounds.midX - width / 2), y: 1, width: width, height: 22)
+            surround(pill)
+            let dot = NSBezierPath(ovalIn: NSRect(x: pill.minX + 9, y: pill.midY - 4, width: 8, height: 8))
+            if waiting {
+                NSColor(srgbRed: 1, green: 0.76, blue: 0.35, alpha: 1).setStroke()
+                dot.lineWidth = 2
+                dot.stroke()
+            } else {
+                NSColor(srgbRed: 1, green: 0.35, blue: 0.31, alpha: 1).setFill()
+                dot.fill()
+            }
+            label.draw(at: NSPoint(x: pill.minX + 23, y: floor(pill.midY - size.height / 2)))
+        case .stopping, .transcribing:
+            let bar = NSRect(x: bounds.midX - 30, y: bounds.maxY - 7, width: 60, height: 6)
+            surround(bar)
             NSColor(srgbRed: 0.42, green: 0.73, blue: 1, alpha: 1).setFill()
-            for x in [11.0, 27.0, 43.0] { capsule(x: x, width: 10) }
-        default:
-            NSColor(srgbRed: 1, green: 0.76, blue: 0.35, alpha: 1).setFill()
-            capsule(x: 27, width: 10)
+            for offset in [-16.0, 0, 16] {
+                let segment = NSRect(x: bar.midX + offset - 5, y: bar.midY - 1.5, width: 10, height: 3)
+                NSBezierPath(roundedRect: segment, xRadius: 1.5, yRadius: 1.5).fill()
+            }
+        case .idle, .error: break
         }
     }
 
-    private func capsule(x: Double, width: Double) {
-        NSBezierPath(roundedRect: NSRect(x: x, y: 2.5, width: width, height: 3), xRadius: 1.5, yRadius: 1.5).fill()
+    private func surround(_ rect: NSRect) {
+        let path = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+        NSColor(calibratedWhite: 0.09, alpha: 0.94).setFill()
+        path.fill()
+        NSColor(calibratedWhite: 1, alpha: 0.24).setStroke()
+        path.lineWidth = 0.5
+        path.stroke()
     }
 }

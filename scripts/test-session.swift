@@ -5,11 +5,36 @@ import Darwin
 // and service dependencies are fixtures, so the real deadline and save path run.
 @MainActor final class Recorder {
     static weak var latest: Recorder?
+    var waitForSignal = false
+    var microphone: Microphone?
+    var onReady: (() -> Void)?
     var onUnexpectedStop: ((String?) -> Void)?
+    var onFinishing: (() async -> Void)?
+    var stopCount = 0
+    private var url: URL?
     init() { Self.latest = self }
     static func requestPermission() async -> Bool { true }
-    func start(at url: URL, bitRate: Int) throws { try Data([1]).write(to: url) }
-    func stop() throws -> Double { 1 }
+    func startDictation(at url: URL, bitRate: Int, microphone: Microphone?,
+                        onReady: @escaping @MainActor @Sendable () -> Void,
+                        onStop: @escaping @MainActor @Sendable (String?) -> Void) throws {
+        self.microphone = microphone
+        self.url = url
+        self.onReady = onReady
+        onUnexpectedStop = onStop
+        if !waitForSignal { try signal() }
+    }
+    func signal() throws {
+        guard let url, let onReady else { throw SottoError("No microphone waiting for a signal") }
+        try Data([1]).write(to: url)
+        onReady()
+    }
+    func stopDictation() async throws -> Double? {
+        guard let url else { throw SottoError("Already stopped") }
+        stopCount += 1
+        self.url = nil
+        await onFinishing?()
+        return FileManager.default.fileExists(atPath: url.path) ? 1 : nil
+    }
 }
 enum GroqKeychain { static func read() throws -> String { "fixture" } }
 public struct TranscriptionResult: Sendable {
@@ -70,7 +95,95 @@ struct GroqClient {
         try await currentRecorderCallbackFinishesRecording(in: root)
         try await delayedCallbackPreservesReplacementRecording(in: root)
         try await cancelledExpiredDeadlinePreservesReplacementRecording(in: root)
-        print("Session deadline, callback ownership, and transcript persistence checks passed.")
+        try await delayedMicrophone(in: root.appendingPathComponent("startup"))
+        try await silentMicrophone(in: root.appendingPathComponent("muted"))
+        try await cancelWhileSaving(in: root.appendingPathComponent("closing"))
+        try await failedRecording(in: root.appendingPathComponent("failed"))
+        print("Session startup, deadlines, callback ownership, and transcript persistence checks passed.")
+    }
+
+    @MainActor private static func delayedMicrophone(in root: URL) async throws {
+        var config = Configuration(recordingsDirectory: root.path)
+        config.microphone = Microphone(id: "headset", name: "Headset")
+        config.maxRecordingSeconds = 1
+        let session = try Session(configuration: config)
+        guard let recorder = Recorder.latest else { throw SottoError("Missing recorder") }
+        recorder.waitForSignal = true
+        await session.begin()
+        guard session.state == .preparing, session.activeRecordingID == nil,
+              recorder.microphone == config.microphone, let stale = recorder.onReady else {
+            throw SottoError("Sotto reported recording before the selected microphone delivered audio")
+        }
+        await session.finish()
+        guard session.state == .idle, recorder.stopCount == 1,
+              try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty else {
+            throw SottoError("Early release left the microphone open or created an empty note")
+        }
+        await session.begin()
+        stale()
+        try await Task.sleep(for: .milliseconds(1200))
+        guard session.state == .preparing, recorder.stopCount == 1 else {
+            throw SottoError("A stale signal or the recording limit ended microphone preparation")
+        }
+        try recorder.signal()
+        guard session.state == .recording, session.activeRecordingID != nil else {
+            throw SottoError("Receiving audio did not start the recording")
+        }
+        try await Task.sleep(for: .seconds(2))
+        guard session.state == .idle, recorder.stopCount == 2, session.lastTranscript == "Deadline transcript" else {
+            throw SottoError("The recording limit did not start with the first signal")
+        }
+    }
+
+    @MainActor private static func silentMicrophone(in root: URL) async throws {
+        let session = try Session(configuration: Configuration(recordingsDirectory: root.path))
+        guard let recorder = Recorder.latest else { throw SottoError("Missing recorder") }
+        recorder.waitForSignal = true
+        await session.begin()
+        try await Task.sleep(for: Configuration.microphoneStartTimeout + .seconds(1))
+        guard session.state == .error, session.message.contains("No microphone signal"),
+              session.retainedRecordingID == nil, recorder.stopCount == 1,
+              try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty else {
+            throw SottoError("A silent microphone did not stop cleanly with an actionable error")
+        }
+    }
+
+    @MainActor private static func cancelWhileSaving(in root: URL) async throws {
+        let session = try Session(configuration: Configuration(recordingsDirectory: root.path))
+        guard let recorder = Recorder.latest else { throw SottoError("Missing recorder") }
+        recorder.onFinishing = { [weak session] in await session?.cancel() }
+        await session.begin()
+        guard let id = session.activeRecordingID else { throw SottoError("Missing recording") }
+        await session.finish()
+        let data = try Data(contentsOf: root.appendingPathComponent("\(id).json"))
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        guard session.state == .idle, recorder.stopCount == 1, session.lastTranscript.isEmpty,
+              try decoder.decode(RecordingRecord.self, from: data).status == "cancelled" else {
+            throw SottoError("Cancelling during finalization lost the note or uploaded audio")
+        }
+    }
+
+    @MainActor private static func failedRecording(in root: URL) async throws {
+        let session = try Session(configuration: Configuration(recordingsDirectory: root.path))
+        guard let recorder = Recorder.latest else { throw SottoError("Missing recorder") }
+        recorder.waitForSignal = true
+        await session.begin()
+        await session.finish(recordingError: "Headset unavailable")
+        guard session.state == .error, session.message == "Headset unavailable", session.retainedRecordingID == nil,
+              try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty else {
+            throw SottoError("An unavailable microphone left an empty note or hid its error")
+        }
+        await session.begin()
+        try recorder.signal()
+        guard let id = session.activeRecordingID else { throw SottoError("Missing recording") }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("\(id).m4a"))
+        await session.finish(recordingError: "Encoder failed")
+        let data = try Data(contentsOf: root.appendingPathComponent("\(id).json"))
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let note = try decoder.decode(RecordingRecord.self, from: data)
+        guard session.state == .error, note.status == "failed", note.error == "Encoder failed" else {
+            throw SottoError("The encoder lost the file and left a note marked as recording")
+        }
     }
 
     @MainActor private static func currentRecorderCallbackFinishesRecording(in root: URL) async throws {

@@ -118,7 +118,7 @@ final class Agent: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         guard recordingsWindow?.busy != true else { NSSound.beep(); return }
         if session.state == .recording || session.state == .preparing { Task { await session.finish() }; return }
-        guard session.state != .transcribing else { NSSound.beep(); return }
+        guard session.state == .idle || session.state == .error else { NSSound.beep(); return }
         do {
             if session.configuration.paste {
                 guard AXIsProcessTrusted() else { throw SottoError("Allow Accessibility access in System Settings to use auto-paste, or turn auto-paste off in Sotto Settings.") }
@@ -210,8 +210,8 @@ final class Agent: NSObject, NSApplicationDelegate {
         guard recordingsWindow?.busy != true else { recordingsWindow?.present(); NSSound.beep(); return }
         Task {
             await session.cancel()
-            // Let an in-flight cancelled upload persist its final metadata.
-            while session.state == .transcribing { try? await Task.sleep(for: .milliseconds(50)) }
+            // Wait for the encoder or a cancelled upload to finish saving the note.
+            while session.state == .stopping || session.state == .transcribing { try? await Task.sleep(for: .milliseconds(50)) }
             do { try JSONFile.write(["state": "stopped", "message": "Agent exited"], to: Paths.status) }
             catch { AppLog.shared.record("Cannot save shutdown status: \(error.localizedDescription)", error: true) }
             AppLog.shared.record("Sotto stopped")
@@ -222,8 +222,9 @@ final class Agent: NSObject, NSApplicationDelegate {
     func updateMenu(state: Session.State, hasTranscript: Bool) {
         switch state {
         case .idle: statusLine.title = "Ready · " + Hotkey.displayName(session.configuration)
-        case .preparing: statusLine.title = "Preparing microphone…"
+        case .preparing: statusLine.title = "Waiting for microphone…"
         case .recording: statusLine.title = "Recording…"
+        case .stopping: statusLine.title = "Stopping microphone…"
         case .transcribing: statusLine.title = "Transcribing…"
         case .error: statusLine.title = "Needs attention"
         }
@@ -231,8 +232,8 @@ final class Agent: NSObject, NSApplicationDelegate {
         statusLine.toolTip = session.message
         let capturing = state == .recording || state == .preparing
         recordingAction?.title = capturing ? "Stop Recording" : "Start Recording · " + Hotkey.displayName(session.configuration)
-        recordingAction?.isHidden = state == .transcribing
-        cancelAction?.isHidden = !capturing && state != .transcribing
+        recordingAction?.isHidden = state == .stopping || state == .transcribing
+        cancelAction?.isHidden = !capturing && state != .stopping && state != .transcribing
         copyAction?.isEnabled = hasTranscript
     }
 
@@ -245,9 +246,13 @@ final class Agent: NSObject, NSApplicationDelegate {
         }
         updateMenu(state: session.state, hasTranscript: !session.lastTranscript.isEmpty)
         item?.button?.toolTip = session.message
-        item?.button?.title = session.state == .recording ? " REC" : ""
+        switch session.state {
+        case .preparing: item?.button?.title = " WAIT"
+        case .recording: item?.button?.title = " REC"
+        default: item?.button?.title = ""
+        }
         indicator.update(session.state)
-        settingsWindow?.showIssue(session.state == .error)
+        settingsWindow?.showIssue(session.state == .error ? session.message : nil)
         AppLog.shared.record(session.state == .error ? session.message : "\(session.state.rawValue): \(session.message)", error: session.state == .error)
         do { try JSONFile.write(["state": session.state.rawValue, "message": session.message], to: Paths.status) }
         catch { AppLog.shared.record("Cannot save status: \(error.localizedDescription)", error: true) }
