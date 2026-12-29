@@ -57,9 +57,10 @@ public struct Archive: Sendable {
     public static let supportedAudioExtensions = Set(audioContentTypes.keys)
     static func audioByteCount(at url: URL) throws -> Int {
         // Successive chunks reuse the same URL. Its cached size or type can describe the previous file.
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let bytes = attributes[.size] as? Int, bytes > 0 else {
+        var url = url
+        url.removeAllCachedResourceValues()
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let bytes = values.fileSize, bytes > 0 else {
             throw SottoError("Audio must be nonempty and stored in a regular file. Check \(url.lastPathComponent).")
         }
         return bytes

@@ -158,6 +158,7 @@ private func importedAudioSnapshot(_ directory: URL) throws -> [String: Data] {
     let audio = directory.appendingPathComponent("chunk.wav")
     let other = directory.appendingPathComponent("other.wav")
     try Data([1, 2, 3]).write(to: audio)
+    _ = try audio.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
     #expect(try Archive.audioByteCount(at: audio) == 3)
     try Data([4]).write(to: audio)
     #expect(try Archive.audioByteCount(at: audio) == 1)
