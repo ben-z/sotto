@@ -93,54 +93,60 @@ final class DiagnosticsView: NSView {
 
     @objc func refresh() {
         let storage = GroqKeychain.storageStatus()
-        let keyStored = storage == .stored
-        if !keyStored {
-            connectionVerified = false
-            checkedModel = nil
-        }
-        let showSavedKey = keyStored && !replacingKey
-        keyField.placeholderString = showSavedKey ? "•••••••• · Saved in Keychain" : "Paste your Groq API key"
-        keyField.setAccessibilityLabel(showSavedKey ? "API key saved in Keychain" : "Groq API key")
-        keyField.isEnabled = !showSavedKey && checkTask == nil
-        saveKey.title = showSavedKey ? "Replace Key…" : "Save & Check"
-        saveKey.isEnabled = checkTask == nil
-        cancelReplacement.isHidden = !replacingKey
-        cancelReplacement.isEnabled = checkTask == nil
-        check.isEnabled = checkTask == nil && storage != .missing
-        deleteKey.isHidden = storage == .missing
-        deleteKey.isEnabled = checkTask == nil
         let microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        let micAllowed = microphoneStatus == .authorized
         let accessibilityRequired = needsAccessibility()
         let accessibilityGranted = AXIsProcessTrusted()
-        let axAllowed = !accessibilityRequired || accessibilityGranted
-        let verified = connectionVerified && checkedModel == selectedModel()
+        if storage != .stored {
+            connectionVerified = false
+            checkedModel = nil
+        } else if let checkedModel, checkedModel != selectedModel(), checkTask == nil {
+            connectionVerified = false
+            self.checkedModel = nil
+            connection.stringValue = "Model changed. Check Connection again."
+            connection.textColor = .secondaryLabelColor
+        }
+        refreshKeyControls(storage)
+        refreshPermissions(microphoneStatus, accessibilityRequired: accessibilityRequired, accessibilityGranted: accessibilityGranted)
+
         var pending: [String] = []
         if storage == .missing { pending.append("add a Groq key") }
-        else if !keyStored { pending.append("check Keychain access") }
-        if !micAllowed { pending.append("allow microphone access") }
-        if !axAllowed { pending.append("allow Accessibility or disable auto-paste") }
+        else if storage != .stored { pending.append("check Keychain access") }
+        if microphoneStatus != .authorized { pending.append("allow microphone access") }
+        if accessibilityRequired && !accessibilityGranted { pending.append("allow Accessibility or disable auto-paste") }
         if !pending.isEmpty {
             readiness.stringValue = "To get started: " + pending.joined(separator: "; ") + "."
             readiness.textColor = .systemOrange
-        } else if verified {
+        } else if connectionVerified {
             readiness.stringValue = "Ready to record. Groq connection verified."
             readiness.textColor = .systemGreen
         } else {
             readiness.stringValue = "Key and permissions are in place. Check Connection to verify Groq."
             readiness.textColor = .labelColor
         }
+    }
+
+    private func refreshKeyControls(_ storage: GroqKeychain.StorageStatus) {
+        let showSavedKey = storage == .stored && !replacingKey
+        let enabled = checkTask == nil
+        keyField.placeholderString = showSavedKey ? "•••••••• · Saved in Keychain" : "Paste your Groq API key"
+        keyField.setAccessibilityLabel(showSavedKey ? "API key saved in Keychain" : "Groq API key")
+        keyField.isEnabled = enabled && !showSavedKey
+        saveKey.title = showSavedKey ? "Replace Key…" : "Save & Check"
+        saveKey.isEnabled = enabled
+        cancelReplacement.isHidden = !replacingKey
+        cancelReplacement.isEnabled = enabled
+        check.isEnabled = enabled && storage != .missing
+        deleteKey.isHidden = storage == .missing
+        deleteKey.isEnabled = enabled
         switch storage {
         case .stored: keyStatus.stringValue = "Key saved in Keychain"; keyStatus.textColor = .labelColor
         case .missing: keyStatus.stringValue = "Add your key to connect Sotto to Groq"; keyStatus.textColor = .systemRed
         case .authorizationRequired: keyStatus.stringValue = "Keychain authorization needed · use Check Connection"; keyStatus.textColor = .systemOrange
         case .failure(let status): keyStatus.stringValue = "Keychain check failed (OSStatus \(status))"; keyStatus.textColor = .systemRed
         }
-        if let checkedModel, checkedModel != selectedModel(), checkTask == nil {
-            connectionVerified = false
-            self.checkedModel = nil
-            connection.stringValue = "Model changed. Check Connection again."; connection.textColor = .secondaryLabelColor
-        }
+    }
+
+    private func refreshPermissions(_ microphoneStatus: AVAuthorizationStatus, accessibilityRequired: Bool, accessibilityGranted: Bool) {
         switch microphoneStatus {
         case .authorized: microphone.stringValue = "Microphone: Allowed · required for recording"; microphone.textColor = .systemGreen
         case .notDetermined: microphone.stringValue = "Microphone: Allow access to record your voice"; microphone.textColor = .systemOrange
@@ -167,15 +173,10 @@ final class DiagnosticsView: NSView {
         guard checkTask == nil else { return }
         let model = selectedModel()
         connectionVerified = false
-        refresh()
         connection.stringValue = "Checking Groq…"; connection.textColor = .secondaryLabelColor
-        check.isEnabled = false
-        deleteKey.isEnabled = false
-        saveKey.isEnabled = false
-        keyField.isEnabled = false
-        cancelReplacement.isEnabled = false
         checkTask = Task { [weak self] in
             do {
+                try Task.checkCancellation()
                 let key = try GroqKeychain.read()
                 try await GroqClient().verifyKey(key, model: model)
                 guard !Task.isCancelled else { return }
@@ -190,10 +191,11 @@ final class DiagnosticsView: NSView {
                 self?.connection.stringValue = error.localizedDescription
                 self?.connection.textColor = .systemRed
             }
-            self?.checkedModel = model; self?.check.isEnabled = true; self?.checkTask = nil
-            self?.saveKey.isEnabled = true; self?.keyField.isEnabled = true
+            self?.checkedModel = model
+            self?.checkTask = nil
             self?.refresh()
         }
+        refresh()
     }
 
     @objc private func setKey() {
@@ -276,5 +278,12 @@ final class DiagnosticsView: NSView {
     @objc private func openAccessibility() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
-    func cancelCheck() { keyField.stringValue = ""; saveKey.isEnabled = true; keyField.isEnabled = true; connectionVerified = false; checkTask?.cancel(); checkTask = nil; check.isEnabled = true; checkedModel = nil }
+
+    func cancelCheck() {
+        checkTask?.cancel()
+        checkTask = nil
+        keyField.stringValue = ""
+        connectionVerified = false
+        checkedModel = nil
+    }
 }

@@ -46,8 +46,12 @@ jobs:
           .build/test-logs
       - name: Update checker tests
         run: |
-          swiftc -swift-version 6 -parse-as-library -I .build/debug/Modules Sources/sotto/UpdateChecker.swift Sources/sotto/AppLog.swift scripts/test-updates.swift .build/debug/SottoCore.build/*.o -o .build/test-updates
+          swiftc -swift-version 6 -parse-as-library -I .build/debug/Modules Sources/sotto/UpdateChecker.swift Sources/sotto/BuildInfo.swift Sources/sotto/AppLog.swift scripts/test-updates.swift .build/debug/SottoCore.build/*.o -o .build/test-updates
           .build/test-updates
+      - name: Settings and shortcut tests
+        run: |
+          swiftc -swift-version 6 -parse-as-library -I .build/debug/Modules Sources/sotto/{SettingsWindow,DiagnosticsView,LogsView,DiagnosticExport,BuildInfo,ShortcutButton,Hotkey,AppLog,UpdateChecker}.swift scripts/test-settings.swift .build/debug/SottoCore.build/*.o -o .build/test-settings
+          .build/test-settings
       - name: Recordings refresh tests
         run: |
           swiftc -swift-version 6 -parse-as-library -I .build/debug/Modules Sources/sotto/RecordingsWindow.swift Sources/sotto/AppLog.swift scripts/test-recordings.swift .build/debug/SottoCore.build/*.o .build/debug/SottoUI.build/*.o -o .build/test-recordings
@@ -59,7 +63,7 @@ jobs:
           SOTTO_APP_PATH: ${{ github.workspace }}/.build/ci/Sotto.app
         run: |
           scripts/build.sh
-          python3 scripts/check-bundle.py "$SOTTO_APP_PATH"
+          scripts/package-ci.sh
       - name: Measure deterministic resource usage
         run: python3 scripts/benchmark-ci.py
       - name: Upload resource report and samples
@@ -75,8 +79,6 @@ jobs:
           if-no-files-found: error
       - name: Verify artwork
         run: python3 design/icon/source/rebuild.py --check
-      - name: Package personal-use app download
-        run: scripts/package-ci.sh
       - name: Upload personal-use app
         uses: actions/upload-artifact@v7.0.1
         with:

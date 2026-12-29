@@ -16,7 +16,7 @@ final class UpdateChecker: NSObject {
     private let version: String?
     private let fetch: @Sendable (String) async throws -> AppRelease
 
-    init(version: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+    init(version: String? = BuildInfo.releaseVersion,
          fetch: @escaping @Sendable (String) async throws -> AppRelease = UpdateChecker.fetchLatest) {
         self.version = version; self.fetch = fetch
         super.init()
