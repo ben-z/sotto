@@ -306,6 +306,23 @@ func removingNoteFilesNeverDeletesAFolder(_ fileExtension: String) throws {
     #expect(try NoteLibrary(directory: directory).notes.first?.model == note.model)
 }
 
+@MainActor @Test func transcriptionRequiresTheSelectedAudioFile() throws {
+    let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try! FileManager.default.removeItem(at: directory) }
+    let library = try NoteLibrary(directory: directory)
+    let note = try queuedNote(library)
+    let other = try queuedNote(library)
+    let audio = library.archive.audioURL(note)
+    try FileManager.default.removeItem(at: audio)
+    try FileManager.default.createSymbolicLink(at: audio, withDestinationURL: library.archive.audioURL(other))
+    #expect(throws: SottoError.self) { try library.transcribe([note.id, other.id], model: "new", language: nil) }
+    try FileManager.default.removeItem(at: audio)
+    try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: false)
+    try Data([1]).write(to: audio.appendingPathComponent("unrelated"))
+    #expect(throws: SottoError.self) { try library.transcribe([note.id, other.id], model: "new", language: nil) }
+    #expect(try NoteLibrary(directory: directory).notes.allSatisfy { $0.model == note.model })
+}
+
 @MainActor @Test func batchTranscriptionValidatesWholeSelectionBeforeQueueing() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }

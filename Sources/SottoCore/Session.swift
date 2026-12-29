@@ -108,7 +108,7 @@ public final class Session: ObservableObject {
                 change(.idle, "Stopped before the microphone was ready")
                 return
             }
-            record.audioBytes = try archive.audioURL(record).resourceValues(forKeys: [.fileSizeKey]).fileSize
+            record.audioBytes = try Archive.audioByteCount(at: archive.audioURL(record))
             if cancelled || Task.isCancelled {
                 saveCancellation(record)
                 return

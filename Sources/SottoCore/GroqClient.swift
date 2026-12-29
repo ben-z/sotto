@@ -73,8 +73,7 @@ public struct GroqClient: Sendable {
     public func transcribe(file: URL, key: String, model: String, language: String?, prompt: String,
                            trimWhitespace: Bool = Configuration.defaultTrimWhitespace) async throws -> TranscriptionResult {
         try Task.checkCancellation()
-        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0 else { throw SottoError("Audio must be nonempty; original is retained at \(file.path).") }
+        let size = try Archive.audioByteCount(at: file)
         guard !key.isEmpty else { throw SottoError("Groq API key is empty.") }
 
         // All parts share one session; timing covers the complete transcription.
@@ -166,8 +165,9 @@ public struct GroqClient: Sendable {
 
     private func transcribeUpload(file: URL, key: String, fields: [(String, String)], session: URLSession) async throws -> Response {
         try Task.checkCancellation()
-        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0, size < Self.maximumAttachmentBytes else { throw SottoError("Audio upload must be nonempty and below Groq’s 25 MB attachment limit.") }
+        guard try Archive.audioByteCount(at: file) < Self.maximumAttachmentBytes else {
+            throw SottoError("Audio upload must be below Groq’s 25 MB attachment limit.")
+        }
         let boundary = "Sotto-\(UUID().uuidString)"
         // Stream multipart to a temporary file; do not load an entire recording
         // into RAM. Upload file is deleted on success, failure, or cancellation.

@@ -55,6 +55,14 @@ public struct Archive: Sendable {
         "flac": "audio/flac", "ogg": "audio/ogg", "webm": "audio/webm"
     ]
     public static let supportedAudioExtensions = Set(audioContentTypes.keys)
+    static func audioByteCount(at url: URL) throws -> Int {
+        let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard properties.isRegularFile == true, let bytes = properties.fileSize, bytes > 0 else {
+            throw SottoError("Audio must be nonempty and stored in a regular file. Check \(url.lastPathComponent).")
+        }
+        return bytes
+    }
+
     public let directory: URL
 
     public init(directory: URL) throws {

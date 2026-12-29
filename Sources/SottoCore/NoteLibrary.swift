@@ -209,9 +209,8 @@ public final class NoteLibrary: ObservableObject {
         else { insert(note) }
     }
 
-    private func queued(_ note: RecordingRecord, missingAudio: String) throws -> RecordingRecord {
-        guard let size = try archive.audioURL(note).resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              size > 0 else { throw SottoError(missingAudio) }
+    private func queued(_ note: RecordingRecord) throws -> RecordingRecord {
+        let size = try Archive.audioByteCount(at: archive.audioURL(note))
         var note = note
         if note.transcribedModel == nil && note.status == "complete" { note.transcribedModel = note.model }
         note.status = "queued"; note.error = nil; note.audioBytes = size
@@ -220,7 +219,7 @@ public final class NoteLibrary: ObservableObject {
 
     public func queue(_ note: RecordingRecord, duration: Double? = nil) throws {
         let current = notes.first { $0.id == note.id } ?? note
-        var note = try queued(current, missingAudio: "This note has no playable audio. Its metadata has been retained.")
+        var note = try queued(current)
         if let duration { note.durationSeconds = duration }
         try save(note)
     }
@@ -256,7 +255,7 @@ public final class NoteLibrary: ObservableObject {
     public func transcribe(_ ids: Set<String>, model: String, language: String?) throws {
         // Validate the whole selection before changing its queue state.
         let selected = try editableNotes(ids).map { index, note in
-            (index, try queued(note, missingAudio: "\(note.displayTitle) has no audio to transcribe."))
+            (index, try queued(note))
         }
         // Publish once, including successful writes if a later one fails.
         var updated = notes

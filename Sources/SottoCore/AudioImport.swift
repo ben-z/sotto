@@ -6,10 +6,7 @@ extension Archive {
         let source = input.resolvingSymlinksInPath()
         let ext = source.pathExtension.lowercased()
         guard Self.supportedAudioExtensions.contains(ext) else { throw SottoError("Unsupported audio extension.") }
-        let properties = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard properties.isRegularFile == true, let size = properties.fileSize, size > 0 else {
-            throw SottoError("Expected a nonempty audio file at \(source.path).")
-        }
+        _ = try Self.audioByteCount(at: source)
 
         var record = pendingRecord(model: model, language: language, prompt: "", contextTerms: [])
         record.audioFile = "\(record.id).\(ext)"
@@ -17,7 +14,7 @@ extension Archive {
         let copy = audioURL(record)
         try FileManager.default.copyItem(at: source, to: copy)
         do {
-            record.audioBytes = try copy.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            record.audioBytes = try Self.audioByteCount(at: copy)
             try save(record)
             return record
         } catch {
