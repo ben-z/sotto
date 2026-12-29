@@ -353,9 +353,8 @@ struct SettingsView: View {
                 Section("Recording limit") {
                     Stepper(value: recordingMinutes, in: 1...Int(Configuration.recordingSecondsRange.upperBound / 60)) {
                         HStack {
-                            Text("Maximum")
                             TextField("Minutes", value: recordingMinutes, format: .number)
-                                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                                .keyboardType(.numberPad).monospacedDigit().multilineTextAlignment(.trailing)
                                 .accessibilityLabel("Maximum recording duration in minutes")
                             Text("minutes")
                         }

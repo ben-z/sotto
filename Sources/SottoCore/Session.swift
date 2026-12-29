@@ -140,6 +140,11 @@ public final class Session: ObservableObject {
                                                            record: record, trimWhitespace: configuration.trimWhitespace)
             try Task.checkCancellation()
             try archive.complete(&record, with: result)
+            guard !Task.isCancelled else {
+                self.record = nil
+                change(.idle, "Transcript saved · Delivery cancelled · \(record.id)")
+                return
+            }
             guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 self.record = nil
                 change(.idle, "No speech recognized; audio retained · \(record.id)")

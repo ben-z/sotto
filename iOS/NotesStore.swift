@@ -63,6 +63,7 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     private let log = Logger(subsystem: "dev.sotto.notes", category: "audio")
     private var player: AVAudioPlayer?
     private var worker: Task<Void, Never>?
+    private var pendingTranscriptions: Set<String> = []
     private var deadline: Task<Void, Never>?
     private let bookmarkURL = URL.applicationSupportDirectory.appendingPathComponent("Sotto/folder.bookmark")
     var model: String { UserDefaults.standard.string(forKey: "notes.model") ?? Configuration.defaultModel }
@@ -208,6 +209,7 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
         preparing = true; error = nil
         defer { preparing = false }
         await openLibraryIfNeeded()
+        guard !Task.isCancelled else { return }
         guard let library else {
             let message: String
             if case .failed(let failure, _) = libraryState {
@@ -221,7 +223,9 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
         }
         stopPlayback()
         log.notice("Requesting microphone permission")
-        guard await Recorder.requestPermission() else {
+        let allowed = await Recorder.requestPermission()
+        guard !Task.isCancelled else { return }
+        guard allowed else {
             log.error("Microphone permission denied")
             error = "Allow microphone access in iPhone Settings → Sotto to record a note."; return
         }
@@ -261,14 +265,22 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
         } catch { self.error = error.localizedDescription }
     }
 
-    func process(_ ids: Set<String>) {
-        guard let library, worker == nil, keyStored, UIApplication.shared.applicationState == .active else { return }
+    private func process(_ ids: Set<String>) {
+        guard let library, keyStored, UIApplication.shared.applicationState == .active else { return }
+        // A second recording can finish during an upload. Only include requests made in this foreground session.
+        pendingTranscriptions.formUnion(ids)
+        guard worker == nil else { return }
         error = nil
-        worker = Task { [weak self] in
-            await library.process(ids: ids, key: { try GroqKeychain.read() }) { url, key, note in
-                try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: Configuration.defaultTrimWhitespace)
+        worker = Task {
+            defer { worker = nil; pendingTranscriptions.removeAll() }
+            while !pendingTranscriptions.isEmpty, !Task.isCancelled {
+                let batch = pendingTranscriptions
+                pendingTranscriptions.removeAll()
+                await library.process(ids: batch, key: { try GroqKeychain.read() }) { url, key, note in
+                    try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: Configuration.defaultTrimWhitespace)
+                }
+                if library.issue != nil { return }
             }
-            self?.worker = nil
         }
     }
 
