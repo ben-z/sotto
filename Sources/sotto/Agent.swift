@@ -219,9 +219,11 @@ final class Agent: NSObject, NSApplicationDelegate {
         guard recordingsWindow?.busy != true else { recordingsWindow?.present(); NSSound.beep(); return }
         Task {
             await session.cancel()
-            // Another stop may already be waiting for the microphone encoder to close.
+            // Filter before bridging to async so the initial .stopping value can't
+            // consume demand while the microphone encoder finishes closing.
             if session.state == .stopping {
-                for await state in session.$state.values where state != .stopping { break }
+                let finished = session.$state.first(where: { @Sendable state in state != .stopping })
+                for await _ in finished.values { break }
             }
             do { try JSONFile.write(["state": "stopped", "message": "Agent exited"], to: Paths.status) }
             catch { AppLog.shared.record("Cannot save shutdown status: \(error.localizedDescription)", error: true) }

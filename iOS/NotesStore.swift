@@ -267,26 +267,29 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func process(_ ids: Set<String>) {
         guard let library, keyStored, UIApplication.shared.applicationState == .active else { return }
-        // A second recording can finish during an upload. Only include requests made in this foreground session.
-        pendingTranscriptions.formUnion(ids)
-        guard worker == nil else { return }
+        // A second recording can finish while the previous upload is still running.
+        guard worker == nil else { pendingTranscriptions.formUnion(ids); return }
         error = nil
         worker = Task {
-            defer { worker = nil; pendingTranscriptions.removeAll() }
-            while !pendingTranscriptions.isEmpty, !Task.isCancelled {
-                let batch = pendingTranscriptions
-                pendingTranscriptions.removeAll()
-                await library.process(ids: batch, key: { try GroqKeychain.read() }) { url, key, note in
-                    try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: Configuration.defaultTrimWhitespace)
-                }
-                if library.issue != nil { return }
+            await library.process(ids: ids, key: { try GroqKeychain.read() }) { url, key, note in
+                try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: Configuration.defaultTrimWhitespace)
             }
+            worker = nil
+            let next = pendingTranscriptions
+            pendingTranscriptions.removeAll()
+            if !next.isEmpty { process(next) }
         }
+    }
+
+    private func cancelTranscription() {
+        // Drop requests from this session now. New ones may arrive before cancellation finishes.
+        pendingTranscriptions.removeAll()
+        worker?.cancel()
     }
 
     func suspend() {
         // Active recording continues in the background; cancelled uploads require retry.
-        stopPlayback(); worker?.cancel()
+        stopPlayback(); cancelTranscription()
     }
 
     func selectFolder(_ url: URL) throws {
@@ -301,7 +304,7 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func deleteKey() throws {
-        try GroqKeychain.delete(); refreshKey(); worker?.cancel()
+        try GroqKeychain.delete(); refreshKey(); cancelTranscription()
     }
 
     func transcribe(_ ids: Set<String>, model: String, language: String?) throws {
