@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import http.server
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -18,16 +19,20 @@ import wave
 import benchmark_metrics as memory
 
 ROOT = Path(__file__).resolve().parent.parent
-PHASES = ('warmup', 'idle_before', 'short_upload', 'long_upload', 'chunked_upload', 'idle_after')
 BUDGET_FILE = ROOT / 'scripts/ci-memory/budgets.json'
 FIXTURES = {'short': 60, 'long': 600, 'chunked': 10800}
+CYCLES = 3
+SCHEDULE = [('warmup', 0), ('idle_before', 0)] + [
+    (f'{name}_upload', cycle) for cycle in range(1, CYCLES + 1) for name in FIXTURES
+] + [('idle_after', 0)]
+PHASES = tuple(dict.fromkeys(phase for phase, _ in SCHEDULE))
 PROTOCOL_VERSION = 4
 WORDS_PER_SECOND = 6
 WORKLOAD_TIMEOUT_SECONDS = 900
 RESPONSE_CASES = [('short', 60, 0), ('long', 600, 0)] + [
     ('chunked', min(600, 10800 - start), start) for start in range(0, 10800, 600)
 ]
-EXPECTED_UPLOADS = 4 * len(RESPONSE_CASES)  # Warm-up plus three cycles.
+EXPECTED_UPLOADS = (1 + CYCLES) * len(RESPONSE_CASES)  # Include warm-up.
 
 
 def response_payload(seconds, offset):
@@ -52,6 +57,18 @@ def check_budgets(summary, bundle_bytes, limits):
     if bundle_bytes > limits['bundle_mib'] * memory.MIB:
         failures.append(f"Packaged app exceeds {limits['bundle_mib']:g} MiB file-byte limit")
     return failures
+
+
+def summarize_workload(samples):
+    # An aggregate phase can look complete even if the sampler missed an entire cycle.
+    observed = []
+    for (phase, cycle), rows in groupby(samples, key=lambda row: (row['phase'], row['cycle'])):
+        if sum(1 for _ in rows) < 2:
+            raise RuntimeError(f'Insufficient contiguous samples for {phase} cycle {cycle}')
+        observed.append((phase, cycle))
+    if observed != SCHEDULE:
+        raise RuntimeError(f'Incomplete or out-of-order benchmark phases: {observed}')
+    return memory.summarize(samples, PHASES)
 
 
 class FixtureServer(http.server.BaseHTTPRequestHandler):
@@ -134,6 +151,11 @@ def write_failure(output, error):
 
 def run(output):
     limits = load_budgets()
+    bundle = ROOT / '.build/ci/Sotto.app'
+    executable = bundle / 'Contents/MacOS/sotto'
+    if not executable.is_file() or not executable.stat().st_size:
+        raise RuntimeError(f'Packaged {executable} is required for the bundle-size check')
+    bundle_bytes = sum(p.stat().st_size for p in bundle.rglob('*') if p.is_file())
     binary = output / 'core-benchmark'
     subprocess.run(['swiftc', '-O', '-whole-module-optimization', '-swift-version', '6', '-parse-as-library',
                     '-module-name', 'SottoCore', *map(str, sorted((ROOT / 'Sources/SottoCore').glob('*.swift'))),
@@ -198,11 +220,7 @@ def run(output):
             server.shutdown()
             server.server_close()
             (output / 'samples.json').write_text(json.dumps(samples) + '\n')
-    summary = memory.summarize(samples, PHASES)
-    bundle = ROOT / '.build/ci/Sotto.app'
-    if not bundle.is_dir():
-        raise RuntimeError('Packaged .build/ci/Sotto.app is required for the bundle-size check')
-    bundle_bytes = sum(p.stat().st_size for p in bundle.rglob('*') if p.is_file())
+    summary = summarize_workload(samples)
     failures = check_budgets(summary, bundle_bytes, limits)
     report = dict(protocol_version=PROTOCOL_VERSION, workload='optimized production core with deterministic loopback HTTP fixture; not the menu-bar app',
                   commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),

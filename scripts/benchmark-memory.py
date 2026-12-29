@@ -60,6 +60,10 @@ def main():
     archive = Path(config['recordingsDirectory']).expanduser()
     if not archive.is_dir():
         raise RuntimeError('Configured recording directory is missing.')
+    info = plistlib.loads((args.app / 'Contents/Info.plist').read_bytes())
+    version, revision = info['CFBundleShortVersionString'], info['SottoGitRevision']
+    if not version or not revision:
+        raise RuntimeError('The app must have a version and source revision before recording.')
     binary = args.app / 'Contents/MacOS/sotto'
     sampler = Sampler(args.pid, binary)
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
@@ -131,10 +135,9 @@ def main():
             raise RuntimeError('Configuration changed during measurement; benchmark invalid.')
         summary = summarize(samples)
         failures = check_limits(summary, args.max_idle_mib, args.max_active_mib, args.max_growth_mib)
-        info = plistlib.loads((args.app / 'Contents/Info.plist').read_bytes())
         report = dict(date=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                       hardware=subprocess.check_output(['sysctl', '-n', 'hw.model'], text=True).strip() + ' / ' + platform.machine(),
-                      macos=platform.mac_ver()[0], version=info['CFBundleShortVersionString'], revision=info['SottoGitRevision'],
+                      macos=platform.mac_ver()[0], version=version, revision=revision,
                       binary_sha256=binary_hash,
                       bundle_bytes=sum(p.stat().st_size for p in args.app.rglob('*') if p.is_file()),
                       model=config['model'], language=config.get('language'), recordings=recordings,

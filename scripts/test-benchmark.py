@@ -80,9 +80,27 @@ class BenchmarkTests(unittest.TestCase):
         summary['idle_after']['footprint_median_mib'] = 10
         self.assertTrue(ci.check_budgets(summary, (limits['bundle_mib'] + 1) * benchmark.MIB, limits))
 
-    def test_missing_chunked_phase_is_failure(self):
-        with self.assertRaisesRegex(RuntimeError, 'chunked_upload'):
-            benchmark.summarize([dict(row, phase='chunked_upload') for row in fixture()][:1], ('chunked_upload',))
+    def test_each_ci_cycle_needs_contiguous_samples_in_order(self):
+        pair = fixture()[:2]
+        samples = [dict(row, phase=phase, cycle=cycle, time=2 * index + offset)
+                   for index, (phase, cycle) in enumerate(ci.SCHEDULE)
+                   for offset, row in enumerate(pair)]
+        self.assertEqual(ci.summarize_workload(samples)['chunked_upload']['samples'], 6)
+        start = 2 * ci.SCHEDULE.index(('chunked_upload', 2))
+        with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+            ci.summarize_workload(samples[:start] + samples[start + 2:])
+        with self.assertRaisesRegex(RuntimeError, 'chunked_upload cycle 2'):
+            ci.summarize_workload(samples[:start] + samples[start + 1:])
+        with self.assertRaisesRegex(RuntimeError, 'out-of-order'):
+            ci.summarize_workload(samples[2:] + samples[:2])
+
+    def test_empty_bundle_is_rejected_before_compiling(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(ci, 'ROOT', Path(root)):
+            executable = Path(root) / '.build/ci/Sotto.app/Contents/MacOS/sotto'
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            with self.assertRaisesRegex(RuntimeError, 'bundle-size'):
+                ci.run(Path(root))
 
     def test_incomplete_workload_retains_failure_report(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True):
