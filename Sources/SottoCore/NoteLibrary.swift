@@ -218,9 +218,10 @@ public final class NoteLibrary: ObservableObject {
     }
 
     public func queue(_ note: RecordingRecord, duration: Double? = nil) throws {
-        guard let current = notes.first(where: { $0.id == note.id }) else {
+        guard notes.contains(where: { $0.id == note.id }) else {
             throw SottoError("This note is no longer available.")
         }
+        let current = try currentNote(matching: note, status: note.status)
         var note = try queued(current)
         if let duration { note.durationSeconds = duration }
         try save(note)
@@ -239,17 +240,22 @@ public final class NoteLibrary: ObservableObject {
 
     public func interruptRecording(_ note: RecordingRecord, error: Error) throws {
         let message = error.localizedDescription
+        guard let index = notes.firstIndex(where: { $0.id == note.id }) else {
+            throw SottoError("\(message) · The interrupted recording is no longer available.")
+        }
+        func interrupted(_ source: RecordingRecord) -> RecordingRecord {
+            var record = source
+            record.status = "interrupted"
+            record.error = message
+            return record
+        }
+        var current = notes[index]
         do {
-            guard let index = notes.firstIndex(where: { $0.id == note.id }) else {
-                throw SottoError("The interrupted recording is no longer available.")
-            }
-            // A stopped recorder must remain editable even if storage rejects the status write.
-            var interrupted = notes[index]
-            interrupted.status = "interrupted"
-            interrupted.error = message
-            notes[index] = interrupted
-            try writeMetadata(interrupted)
+            current = try currentNote(matching: note, status: "recording")
+            try save(interrupted(current))
         } catch {
+            // A stopped recorder must remain editable even if storage rejects the status write.
+            notes[index] = interrupted(current)
             throw SottoError("\(message) · Could not save interrupted status: \(error.localizedDescription)")
         }
     }
@@ -369,12 +375,12 @@ public final class NoteLibrary: ObservableObject {
         try save(note)
     }
 
-    private func transcriptionNote(matching request: RecordingRecord, status: String) throws -> RecordingRecord {
+    private func currentNote(matching request: RecordingRecord, status: String) throws -> RecordingRecord {
         let note = try Self.readRecord(archive.metadataURL(request.id))
         guard note.status == status, note.audioFile == request.audioFile,
               note.model == request.model, note.language == request.language,
               note.prompt == request.prompt, note.contextTerms == request.contextTerms else {
-            throw SottoError("This note's transcription state changed. Refresh your notes before trying again.")
+            throw SottoError("This note changed elsewhere. Refresh your notes before trying again.")
         }
         return note
     }
@@ -388,7 +394,7 @@ public final class NoteLibrary: ObservableObject {
             // Output files can change even if the final metadata write fails.
             defer { transcribingID = nil; invalidateText() }
             var note: RecordingRecord
-            do { note = try transcriptionNote(matching: candidate, status: "queued") }
+            do { note = try currentNote(matching: candidate, status: "queued") }
             catch { issue = error.localizedDescription; return }
             do {
                 let secret = try key()
@@ -397,7 +403,7 @@ public final class NoteLibrary: ObservableObject {
                 transcribingID = note.id
                 let result = try await transcribe(archive.audioURL(note), secret, note)
                 // Persist a returned result even if cancellation arrived with it.
-                do { note = try transcriptionNote(matching: candidate, status: "transcribing") }
+                do { note = try currentNote(matching: candidate, status: "transcribing") }
                 catch {
                     issue = "The transcription could not be saved: \(error.localizedDescription)"
                     return
@@ -406,7 +412,7 @@ public final class NoteLibrary: ObservableObject {
             } catch {
                 let originalError = error.localizedDescription
                 do {
-                    note = try transcriptionNote(matching: candidate, status: transcribingID == candidate.id ? "transcribing" : "queued")
+                    note = try currentNote(matching: candidate, status: transcribingID == candidate.id ? "transcribing" : "queued")
                     note.status = "failed"
                     note.error = Task.isCancelled ? "Transcription was cancelled. Retry when ready." : originalError
                     try save(note)
