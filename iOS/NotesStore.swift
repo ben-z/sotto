@@ -35,11 +35,12 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     }
     private var selectedFolder: URL?
     private var folder: NotesFolder?
-    @Published var recording: RecordingRecord?
-    @Published var preparing = false
+    @Published private(set) var recording: RecordingRecord?
+    @Published private(set) var preparing = false
+    var isRecordingOrPreparing: Bool { preparing || recording != nil }
     @Published var error: String?
-    @Published var playingID: String?
-    @Published var keyStored = false
+    @Published private(set) var playingID: String?
+    @Published private(set) var keyStored = false
     @Published var locationEnabled = UserDefaults.standard.bool(forKey: "notes.location") {
         didSet {
             UserDefaults.standard.set(locationEnabled, forKey: "notes.location")
@@ -50,7 +51,7 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
             }
         }
     }
-    @Published var locationMessage: String?
+    @Published private(set) var locationMessage: String?
     private lazy var locationManager: CLLocationManager = {
         let manager = CLLocationManager()
         manager.delegate = self
@@ -63,14 +64,14 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     private var player: AVAudioPlayer?
     private var worker: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
-    private let bookmarkURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sotto/folder.bookmark")
-    var model: String { UserDefaults.standard.string(forKey: "notes.model") ?? "whisper-large-v3-turbo" }
+    private let bookmarkURL = URL.applicationSupportDirectory.appendingPathComponent("Sotto/folder.bookmark")
+    var model: String { UserDefaults.standard.string(forKey: "notes.model") ?? Configuration.defaultModel }
     var maxRecordingSeconds: Double {
         let saved = UserDefaults.standard.double(forKey: "notes.maxRecordingSeconds")
         return Configuration.recordingSecondsRange.contains(saved) ? saved : Configuration.defaultMaxRecordingSeconds
     }
     var language: String? {
-        let value = UserDefaults.standard.string(forKey: "notes.language") ?? "en"
+        let value = UserDefaults.standard.string(forKey: "notes.language") ?? Configuration.defaultLanguage
         return value.isEmpty ? nil : value
     }
 
@@ -81,7 +82,6 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
         recorder.onUnexpectedStop = { [weak self] message in
             self?.finish(recordingError: message)
         }
-
     }
 
     func openLibraryIfNeeded() async {
@@ -190,6 +190,7 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     @objc private func audioInterrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+        stopPlayback()
         finish(recordingError: nil)
     }
 
@@ -228,10 +229,10 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
         do {
             let note = try library.create(model: model, language: language)
             log.notice("Starting recorder")
-            do { try recorder.start(at: library.archive.audioURL(note), bitRate: 32000) }
+            do { try recorder.start(at: library.archive.audioURL(note), bitRate: Configuration.defaultAudioBitRate) }
             catch {
-                var failed = note; failed.status = "interrupted"; failed.error = error.localizedDescription
-                try library.save(failed); throw error
+                try library.interruptRecording(note, error: error)
+                throw error
             }
             recording = note
             captureLocation(for: note)
@@ -249,7 +250,7 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
         }
     }
 
-    func finish(recordingError: String?) {
+    private func finish(recordingError: String?) {
         guard let note = recording, let library else { return }
         deadline?.cancel(); deadline = nil; error = nil
         defer { recording = nil }
@@ -261,14 +262,11 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     }
 
     func process(_ ids: Set<String>) {
-        guard let library else { return }
-        guard worker == nil else { return }
-        guard keyStored else { return }
-        guard UIApplication.shared.applicationState == .active else { return }
+        guard let library, worker == nil, keyStored, UIApplication.shared.applicationState == .active else { return }
         error = nil
         worker = Task { [weak self] in
             await library.process(ids: ids, key: { try GroqKeychain.read() }) { url, key, note in
-                try await GroqClient().transcribe(file: url, key: key, model: note.model, language: note.language, prompt: note.prompt)
+                try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: Configuration.defaultTrimWhitespace)
             }
             self?.worker = nil
         }
@@ -281,7 +279,7 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
 
     func selectFolder(_ url: URL) throws {
         guard !openingLibrary, historyTask == nil else { throw SottoError("Wait for the notes folder to finish opening.") }
-        guard recording == nil, !preparing, worker == nil else { throw SottoError("Finish recording and transcription before changing folders.") }
+        guard !isRecordingOrPreparing, worker == nil else { throw SottoError("Finish recording and transcription before changing folders.") }
         guard locationRequests.isEmpty else { throw SottoError("Wait for recording location capture to finish before changing folders.") }
         error = nil
         stopPlayback()
@@ -370,19 +368,20 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
 
     func play(_ note: RecordingRecord) {
         if playingID == note.id { stopPlayback(); return }
-        guard !preparing, recording == nil, let library else { return }
+        guard !isRecordingOrPreparing, let library else { return }
         error = nil
         do {
             stopPlayback()
-            try AVAudioSession.sharedInstance().setCategory(.playback)
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback)
+            try session.setActive(true)
             do {
                 let value = try AVAudioPlayer(contentsOf: library.archive.audioURL(note))
                 value.delegate = self
                 guard value.play() else { throw SottoError("This recording could not be played.") }
                 player = value; playingID = note.id
             } catch {
-                do { try AVAudioSession.sharedInstance().setActive(false) }
+                do { try session.setActive(false) }
                 catch let cleanupError {
                     throw SottoError("\(error.localizedDescription)\nThe audio session could not be deactivated: \(cleanupError.localizedDescription)")
                 }
@@ -392,19 +391,29 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     }
 
     func stopPlayback() {
-        guard player != nil else { return }
-        player?.delegate = nil
-        player?.stop(); player = nil; playingID = nil
+        guard let player else { return }
+        player.delegate = nil
+        player.stop()
+        self.player = nil
+        playingID = nil
         do { try AVAudioSession.sharedInstance().setActive(false) } catch { self.error = error.localizedDescription }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        playbackEnded(player, message: flag ? nil : "Playback stopped unexpectedly. The original audio is retained.")
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        playbackEnded(player, message: error?.localizedDescription ?? "This recording could not be decoded.")
+    }
+
+    nonisolated private func playbackEnded(_ player: AVAudioPlayer, message: String?) {
         // Retain the non-Sendable source across dispatch; the handler only compares its identity.
         nonisolated(unsafe) let source = player
         Task { @MainActor in
             guard self.player === source else { return }
             self.stopPlayback()
-            if !flag { self.error = "Playback stopped unexpectedly. The original audio is retained." }
+            if let message { self.error = message }
         }
     }
 }
@@ -421,7 +430,7 @@ private final class NotesFolder: Sendable {
                 let data: Data
                 do { data = try Data(contentsOf: bookmarkURL) }
                 catch CocoaError.fileReadNoSuchFile {
-                    url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Recordings")
+                    url = URL.documentsDirectory.appendingPathComponent("Recordings")
                     scoped = false
                     return
                 }

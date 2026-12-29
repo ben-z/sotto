@@ -20,7 +20,7 @@ public final class Session: ObservableObject {
     }
     public var retainedRecordingID: String? { record?.id }
     private var record: RecordingRecord?
-    private var upload: Task<TranscriptionResult, Error>?
+    private var upload: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
     private var cancelled = false
 
@@ -45,7 +45,7 @@ public final class Session: ObservableObject {
         do {
             _ = try GroqKeychain.read() // Fail before recording when credentials are missing.
             guard await Recorder.requestPermission() else { throw SottoError("Microphone permission denied. Enable Sotto in System Settings > Privacy & Security > Microphone.") }
-            guard !cancelled else { change(.idle, "Cancelled before recording"); return }
+            guard !cancelled, !Task.isCancelled else { change(.idle, "Cancelled before recording"); return }
             let note = archive.pendingRecord(model: configuration.model, language: configuration.language, prompt: "", contextTerms: [])
             record = note
             setDeadline(after: Configuration.microphoneStartTimeout, error: "No microphone signal. Check that your microphone is connected and unmuted, or choose another input in Sotto Settings.")
@@ -98,7 +98,6 @@ public final class Session: ObservableObject {
         if preparing { cancelled = true }
         guard var record else { return } // Permission request still pending.
         deadline?.cancel(); deadline = nil
-        defer { upload = nil }
         change(.stopping, "Stopping microphone")
         do {
             record.durationSeconds = try await recorder.stopDictation()
@@ -110,58 +109,84 @@ public final class Session: ObservableObject {
                 return
             }
             record.audioBytes = try archive.audioURL(record).resourceValues(forKeys: [.fileSizeKey]).fileSize
-            if cancelled {
-                record.status = "cancelled"
-                try archive.save(record)
-                self.record = nil
-                change(.idle, "Cancelled; audio retained · \(record.id)")
+            if cancelled || Task.isCancelled {
+                saveCancellation(record)
                 return
             }
-            change(.transcribing, "Transcribing · \(record.id)")
             record.status = "transcribing"
             try archive.save(record)
-            let key = try GroqKeychain.read()
-            let file = archive.audioURL(record)
-            let model = record.model, language = record.language, prompt = record.prompt
-            let trimWhitespace = configuration.trimWhitespace
-            let task = Task { try await GroqClient().transcribe(file: file, key: key, model: model, language: language, prompt: prompt, trimWhitespace: trimWhitespace) }
-            upload = task
-            let result = try await task.value
-            try Task.checkCancellation()
-            guard !task.isCancelled else { throw CancellationError() }
-            try archive.complete(&record, with: result)
-            lastTranscript = result.text
-            // Files are safely persisted before clipboard/paste delivery.
-            let hasText = !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            do { if hasText { try onTranscript?(result.text) } }
-            catch {
-                record.error = "Transcript saved; delivery failed: \(error.localizedDescription)"
-                try archive.save(record)
-                throw SottoError(record.error!)
-            }
-            change(.idle, hasText ? "Saved · \(record.id) · \(result.milliseconds) ms" : "No speech recognized; audio retained · \(record.id)")
         } catch {
             if preparing && !FileManager.default.fileExists(atPath: archive.audioURL(record).path) {
                 self.record = nil
                 fail(error)
+            } else {
+                saveFailure(error, for: record)
+            }
+            return
+        }
+
+        let task = Task { await transcribe(record) }
+        upload = task
+        change(.transcribing, "Transcribing · \(record.id)")
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private func transcribe(_ recording: RecordingRecord) async {
+        defer { upload = nil }
+        var record = recording
+        do {
+            try Task.checkCancellation()
+            let result = try await GroqClient().transcribe(file: archive.audioURL(record), key: GroqKeychain.read(),
+                                                           record: record, trimWhitespace: configuration.trimWhitespace)
+            try Task.checkCancellation()
+            try archive.complete(&record, with: result)
+            guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.record = nil
+                change(.idle, "No speech recognized; audio retained · \(record.id)")
                 return
             }
-            if record.status == "cancelled" { fail(error); return }
-            if record.status != "complete" { record.status = upload?.isCancelled == true ? "cancelled" : "failed" }
-            record.error = error.localizedDescription
-            do {
-                try archive.save(record)
-                if record.status == "cancelled" { change(.idle, "Cancelled; audio retained · \(record.id)") }
-                else { fail(error) }
-            }
-            catch { fail(SottoError("Could not save failure metadata: \(error.localizedDescription). Audio remains at \(archive.audioURL(record).path).")) }
+            lastTranscript = result.text
+            try onTranscript?(result.text)
+            self.record = nil
+            change(.idle, "Saved · \(record.id) · \(result.milliseconds) ms")
+        } catch {
+            if Task.isCancelled && record.status != "complete" { saveCancellation(record) }
+            else { saveFailure(error, for: record) }
         }
-        self.record = nil
+    }
+
+    private func saveCancellation(_ recording: RecordingRecord) {
+        var record = recording
+        record.status = "cancelled"
+        do {
+            try archive.save(record)
+            self.record = nil
+            change(.idle, "Cancelled; audio retained · \(record.id)")
+        } catch { fail(error) }
+    }
+
+    private func saveFailure(_ error: Error, for recording: RecordingRecord) {
+        var record = recording
+        let message = record.status == "complete"
+            ? "Transcript saved; delivery failed: \(error.localizedDescription)"
+            : error.localizedDescription
+        if record.status != "complete" { record.status = "failed" }
+        record.error = message
+        do {
+            try archive.save(record)
+            change(.error, message)
+        } catch {
+            fail(SottoError("\(message) · Could not save failure metadata: \(error.localizedDescription). Check \(archive.audioURL(record).path)."))
+        }
     }
 
     public func cancel() async {
         cancelled = true
-        if state == .transcribing { upload?.cancel(); return }
-        await finish()
+        if let upload {
+            upload.cancel()
+            await upload.value
+        } else {
+            await finish()
+        }
     }
 }

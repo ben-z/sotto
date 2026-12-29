@@ -99,17 +99,29 @@ import Testing
     #expect(saved.status == "complete" && saved.requestID == "request")
 }
 
-@Test func failedOutputWriteDoesNotMarkAttemptComplete() throws {
+@Test(arguments: ["response.json", "txt", "json"])
+func failedOutputWriteDoesNotMarkAttemptComplete(_ fileExtension: String) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let archive = try Archive(directory: directory)
     var record = try archive.newRecord(model: "whisper-large-v3-turbo", language: nil, prompt: "", contextTerms: [])
     record.status = "transcribing"
-    // A directory where the response file should go makes persistence fail reliably.
-    try FileManager.default.createDirectory(at: directory.appendingPathComponent("\(record.id).response.json"), withIntermediateDirectories: false)
-    let result = TranscriptionResult(text: "Hello", rawResponse: Data(), milliseconds: 1, requestID: nil)
+    // Block each of the three writes in turn, including the final metadata update.
+    let path = directory.appendingPathComponent("\(record.id).\(fileExtension)")
+    if fileExtension == "json" { try FileManager.default.removeItem(at: path) }
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+    let result = TranscriptionResult(text: "Hello", rawResponse: Data(), milliseconds: 1, requestID: "new-request")
     #expect(throws: (any Error).self) { try archive.complete(&record, with: result) }
     #expect(record.status == "transcribing")
+    #expect(record.transcribedModel == nil && record.generatedTitle == nil)
+    #expect(record.requestID == nil && record.requestMilliseconds == nil)
+}
+
+@Test func automaticTitlesUseAtMostNineWordsAndEightyCharacters() {
+    let text = " \tOne  two\nthree four five six seven eight nine ten"
+    #expect(RecordingRecord.suggestedTitle(from: text) == "One two three four five six seven eight nine")
+    #expect(RecordingRecord.suggestedTitle(from: String(repeating: "é", count: 100)) == String(repeating: "é", count: 80))
+    #expect(RecordingRecord.suggestedTitle(from: " \t\n") == nil)
 }
 
 @Test func firstLaunchCreatesConfigAndPreservesExistingSettings() throws {
@@ -211,6 +223,8 @@ func rejectsInvalidLanguageCodes(_ language: String) {
     #expect(try release("v1.0.0", draft: true).updateURL(currentVersion: "0.1.2") == nil)
     #expect(try release("v1.0.0-beta", prerelease: true).updateURL(currentVersion: "0.1.2") == nil)
     #expect(throws: AppRelease.DownloadPending.self) { try release("v1.0.0", ready: false).updateURL(currentVersion: "0.1.2") }
-    #expect(throws: SottoError.self) { try release("vgarbage").updateURL(currentVersion: "0.1.2") }
+    for tag in ["vgarbage", "1.2.3", "v1..2", "v1.2.+3", "v1.2.3.4", "v1.2.999999999999999999999999"] {
+        #expect(throws: SottoError.self) { try release(tag).updateURL(currentVersion: "0.1.2") }
+    }
     #expect(throws: SottoError.self) { try release("v1.0.0").updateURL(currentVersion: "Development") }
 }

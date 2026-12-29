@@ -119,12 +119,20 @@ final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        playbackEnded(player, message: flag ? nil : "Playback stopped unexpectedly. The original audio is retained.")
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        playbackEnded(player, message: error?.localizedDescription ?? "This recording could not be decoded.")
+    }
+
+    nonisolated private func playbackEnded(_ player: AVAudioPlayer, message: String?) {
         // Retain the non-Sendable source across dispatch; the handler only compares its identity.
         nonisolated(unsafe) let source = player
         Task { @MainActor in
             guard self.player === source else { return }
             self.stop()
-            if !flag { self.error = "Playback stopped unexpectedly. The original audio is retained." }
+            if let message { self.error = message }
         }
     }
     func transcribe(model: String, language: String?) throws {
@@ -136,8 +144,7 @@ final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let ids = selection
         worker = Task {
             await library.process(ids: ids, key: { try GroqKeychain.read() }) { [session] url, key, note in
-                try await GroqClient().transcribe(file: url, key: key, model: note.model, language: note.language,
-                                                prompt: note.prompt, trimWhitespace: session.configuration.trimWhitespace)
+                try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: session.configuration.trimWhitespace)
             }
             error = library.issue
             if let error { AppLog.shared.record(error, error: true) }

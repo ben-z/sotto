@@ -1,4 +1,5 @@
 import SwiftUI
+import SottoCore
 
 public struct TranscriptionSheet: View {
     private let count: Int
@@ -20,8 +21,7 @@ public struct TranscriptionSheet: View {
             Form {
                 Text(count == 1 ? "Transcribe recording" : "Transcribe \(count) recordings")
                 Picker("Model", selection: $model) {
-                    Text("whisper-large-v3-turbo").tag("whisper-large-v3-turbo")
-                    Text("whisper-large-v3").tag("whisper-large-v3")
+                    ForEach(Configuration.supportedModels, id: \.self) { Text($0) }
                 }.accessibilityIdentifier("transcription-model")
                 LanguagePicker(selection: $language)
                 Text("Audio is sent to Groq using your key. The result appears under Machine transcript. Your edited note and custom title are kept.")

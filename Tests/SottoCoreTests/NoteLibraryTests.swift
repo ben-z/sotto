@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import SottoCore
@@ -238,6 +239,71 @@ private func queuedNote(_ library: NoteLibrary) throws -> RecordingRecord {
     try library.delete([first.id, second.id])
     #expect(library.notes.map(\.id) == [active.id])
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["\(active.id).json"])
+}
+
+@MainActor @Test func batchTranscriptionAndDeletionPublishOneListChangeEach() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try! FileManager.default.removeItem(at: directory) }
+    let library = try NoteLibrary(directory: directory)
+    let first = try queuedNote(library)
+    let unchanged = try queuedNote(library)
+    let last = try queuedNote(library)
+    let ids: Set<String> = [first.id, last.id]
+    var updates: [[String]] = []
+    let observation = library.$notes.dropFirst().sink { updates.append($0.map(\.model)) }
+    defer { observation.cancel() }
+
+    try library.transcribe(ids, model: "new", language: nil)
+    try library.delete(ids)
+
+    #expect(updates == [["new", unchanged.model, "new"], [unchanged.model]])
+    #expect(library.notes.map(\.id) == [unchanged.id])
+}
+
+@MainActor @Test func batchFailurePublishesOnlyTheChangesSavedToDisk() throws {
+    for deleting in [false, true] {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try! FileManager.default.removeItem(at: directory) }
+        let library = try NoteLibrary(directory: directory)
+        let blocked = try queuedNote(library)
+        let newer = try queuedNote(library)
+        let ids: Set<String> = [newer.id, blocked.id]
+        // The second file must pass validation and fail only when written or removed.
+        let path = directory.appendingPathComponent("\(blocked.id).json").path
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: path)
+        defer { try! FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path) }
+
+        #expect(throws: (any Error).self) {
+            if deleting { try library.delete(ids) }
+            else { try library.transcribe(ids, model: "new", language: nil) }
+        }
+
+        for notes in [library.notes, try NoteLibrary(directory: directory).notes] {
+            #expect(notes.first { $0.id == blocked.id }?.model == blocked.model)
+            #expect(notes.first { $0.id == newer.id }?.model == (deleting ? nil : "new"))
+        }
+    }
+}
+
+@MainActor @Test(arguments: ["m4a", "md"])
+func removingNoteFilesNeverDeletesAFolder(_ fileExtension: String) throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try! FileManager.default.removeItem(at: directory) }
+    let library = try NoteLibrary(directory: directory)
+    let note = try queuedNote(library)
+    let folder = directory.appendingPathComponent("\(note.id).\(fileExtension)")
+    if fileExtension == "m4a" { try FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let unrelated = folder.appendingPathComponent("keep.txt")
+    try Data("Unrelated".utf8).write(to: unrelated)
+
+    if fileExtension == "md" {
+        try "Transcript".write(to: library.archive.transcriptURL(note), atomically: true, encoding: .utf8)
+        #expect(throws: SottoError.self) { try library.useMachineTranscript(for: note) }
+    }
+    #expect(throws: SottoError.self) { try library.delete([note.id]) }
+    #expect(try Data(contentsOf: unrelated) == Data("Unrelated".utf8))
+    #expect(try NoteLibrary(directory: directory).notes.first?.model == note.model)
 }
 
 @MainActor @Test func batchTranscriptionValidatesWholeSelectionBeforeQueueing() throws {

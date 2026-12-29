@@ -8,7 +8,7 @@ final class AppLog {
     private let system = Logger(subsystem: "dev.sotto.app", category: "diagnostics")
 
     static func sanitized(_ message: String) -> String {
-        let safe = message.replacingOccurrences(of: #"(?i)gsk_[a-z0-9]+|Bearer\s+\S+"#, with: "[redacted]", options: .regularExpression)
+        let safe = message.replacingOccurrences(of: #"(?i)gsk_[a-z0-9_-]+|Bearer\s+\S+"#, with: "[redacted]", options: .regularExpression)
             .components(separatedBy: .newlines).joined(separator: " ")
         return String(safe.prefix(1024))
     }

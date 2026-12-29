@@ -130,7 +130,7 @@ struct NotesView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(editMode.isEditing ? "Done" : "Select") {
                         editMode = editMode.isEditing ? .inactive : .active; selection.removeAll()
-                    }.disabled(!editMode.isEditing && (library.notes.isEmpty || store.recording != nil || store.preparing))
+                    }.disabled(!editMode.isEditing && (library.notes.isEmpty || store.isRecordingOrPreparing))
                 }
                 ToolbarItem(placement: .topBarTrailing) { Button("Settings", systemImage: "gearshape") { settings = true } }
             }
@@ -219,7 +219,7 @@ struct NoteView: View {
                     } else { Text(note.locationStatus ?? "Location not recorded").font(.caption).foregroundStyle(.secondary) }
                     HStack {
                         Button(store.playingID == id ? "Stop playback" : "Play recording", systemImage: store.playingID == id ? "stop.fill" : "play.fill") { store.play(note) }
-                            .disabled(store.recording != nil || store.preparing)
+                            .disabled(store.isRecordingOrPreparing)
                         Spacer()
                         if let seconds = note.durationSeconds { Text(Duration.seconds(seconds), format: .time(pattern: .minuteSecond)).monospacedDigit().foregroundStyle(.secondary) }
                     }
@@ -279,8 +279,8 @@ struct TranscribeSheet: View {
 struct SettingsView: View {
     @ObservedObject var store: NotesStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("notes.model") private var model = "whisper-large-v3-turbo"
-    @AppStorage("notes.language") private var language = "en"
+    @AppStorage("notes.model") private var model = Configuration.defaultModel
+    @AppStorage("notes.language") private var language = Configuration.defaultLanguage
     @AppStorage("notes.maxRecordingSeconds") private var maxRecordingSeconds = Configuration.defaultMaxRecordingSeconds
     @State private var key = ""
     @State private var folderPicker = false
@@ -347,8 +347,7 @@ struct SettingsView: View {
                 Section {
                     LanguagePicker(selection: $language)
                     Picker("Model", selection: $model) {
-                        Text("whisper-large-v3-turbo").tag("whisper-large-v3-turbo")
-                        Text("whisper-large-v3").tag("whisper-large-v3")
+                        ForEach(Configuration.supportedModels, id: \.self) { Text($0) }
                     }
                 } footer: { Text("Applies to new recordings. Audio is sent to Groq for transcription using your key.") }
                 Section("Recording limit") {
@@ -375,7 +374,7 @@ struct SettingsView: View {
                         DisclosureGroup("Folder location") { Text(directory.path).font(.caption).textSelection(.enabled) }
                     }
                     Button("Choose library folder") { folderError = nil; folderPicker = true }
-                        .disabled(store.recording != nil || store.preparing || store.openingLibrary)
+                        .disabled(store.isRecordingOrPreparing || store.openingLibrary)
                     Text("The default folder is Files → On My iPhone → Sotto → Recordings. Choosing a folder opens its notes; existing notes stay in their current folder.").font(.caption).foregroundStyle(.secondary)
                     if let folderError { Text(folderError).font(.caption).foregroundStyle(.red) }
                     Text("Audio, the original transcript, and your edits are kept together. Back up this folder before deleting the app.").font(.caption).foregroundStyle(.secondary)

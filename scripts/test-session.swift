@@ -46,10 +46,12 @@ public struct TranscriptionResult: Sendable {
     let milliseconds: Int
     let requestID: String?
 }
-struct GroqClient {
-    func transcribe(file: URL, key: String, model: String, language: String?, prompt: String, trimWhitespace: Bool) async throws -> TranscriptionResult {
+@MainActor struct GroqClient {
+    static var transcribeAudio: () async throws -> String = { "Deadline transcript" }
+
+    func transcribe(file: URL, key: String, record: RecordingRecord, trimWhitespace: Bool) async throws -> TranscriptionResult {
         try Task.checkCancellation()
-        return TranscriptionResult(text: "Deadline transcript", rawResponse: Data("{}".utf8), milliseconds: 1, requestID: nil)
+        return TranscriptionResult(text: try await Self.transcribeAudio(), rawResponse: Data("{}".utf8), milliseconds: 1, requestID: nil)
     }
 }
 @MainActor private func checkCancellationWriteFailure() async throws {
@@ -78,6 +80,9 @@ struct GroqClient {
     @MainActor static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        try await silenceAndDeliveryFailure(in: root.appendingPathComponent("delivery"))
+        try await cancelUpload(in: root.appendingPathComponent("cancel"), cancelCaller: false)
+        try await cancelUpload(in: root.appendingPathComponent("caller"), cancelCaller: true)
         var configuration = Configuration(recordingsDirectory: root.path)
         configuration.maxRecordingSeconds = 1
         let session = try Session(configuration: configuration)
@@ -104,6 +109,78 @@ struct GroqClient {
         try await cancelWhileSaving(in: root.appendingPathComponent("closing"))
         try await failedRecording(in: root.appendingPathComponent("failed"))
         print("Session startup, deadlines, callback ownership, and transcript persistence checks passed.")
+    }
+
+    @MainActor private static func cancelUpload(in root: URL, cancelCaller: Bool) async throws {
+        let session = try Session(configuration: Configuration(recordingsDirectory: root.path))
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let original = GroqClient.transcribeAudio
+        defer { GroqClient.transcribeAudio = original }
+        GroqClient.transcribeAudio = {
+            signal.finish()
+            // Simulate an upload returning a result despite cancellation.
+            do { try await Task.sleep(for: .seconds(2)) }
+            catch is CancellationError { return "Late transcript" }
+            throw SottoError("Cancellation did not reach the upload")
+        }
+        var delivered = false
+        session.onTranscript = { _ in delivered = true }
+        await session.begin()
+        guard let id = session.activeRecordingID else { throw SottoError("Missing recording") }
+        let finish = Task { await session.finish() }
+        for await _ in started {}
+        if cancelCaller { finish.cancel() }
+        else {
+            await session.cancel()
+            guard session.state == .idle else { throw SottoError("Cancel returned before saving the recording") }
+        }
+        await finish.value
+        let note = try readRecord(id, in: root)
+        guard session.state == .idle, !delivered, session.lastTranscript.isEmpty,
+              note.status == "cancelled", note.audioBytes == 1,
+              try Data(contentsOf: session.archive.audioURL(note)) == Data([1]),
+              !FileManager.default.fileExists(atPath: session.archive.transcriptURL(note).path) else {
+            throw SottoError("An upload cancellation lost audio or published a late transcript")
+        }
+    }
+
+    @MainActor private static func silenceAndDeliveryFailure(in root: URL) async throws {
+        let session = try Session(configuration: Configuration(recordingsDirectory: root.path))
+        let original = GroqClient.transcribeAudio
+        defer { GroqClient.transcribeAudio = original }
+        var deliveries = 0
+        session.onTranscript = { _ in deliveries += 1 }
+        await session.begin()
+        await session.finish()
+        GroqClient.transcribeAudio = { "  \n" }
+        await session.begin()
+        await session.finish()
+        guard deliveries == 1, session.lastTranscript == "Deadline transcript", session.state == .idle else {
+            throw SottoError("Silence replaced the last usable transcript")
+        }
+        GroqClient.transcribeAudio = { "Saved text" }
+        await session.begin()
+        guard let id = session.activeRecordingID else { throw SottoError("Missing recording") }
+        var savedBeforeDelivery = false
+        session.onTranscript = { text in
+            let note = try readRecord(id, in: root)
+            let persisted = try String(contentsOf: session.archive.transcriptURL(note), encoding: .utf8)
+            savedBeforeDelivery = note.status == "complete" && persisted == text
+            throw SottoError("Clipboard unavailable")
+        }
+        await session.finish()
+        let note = try readRecord(id, in: root)
+        guard savedBeforeDelivery, session.state == .error, note.status == "complete",
+              note.error == "Transcript saved; delivery failed: Clipboard unavailable",
+              session.lastTranscript == "Saved text" else {
+            throw SottoError("Clipboard error changed the saved transcript or its completion status")
+        }
+    }
+
+    private static func readRecord(_ id: String, in root: URL) throws -> RecordingRecord {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(RecordingRecord.self, from: Data(contentsOf: root.appendingPathComponent("\(id).json")))
     }
 
     @MainActor private static func microphoneDisplay(in root: URL) async throws {
@@ -199,10 +276,9 @@ struct GroqClient {
         await session.begin()
         guard let id = session.activeRecordingID else { throw SottoError("Missing recording") }
         await session.finish()
-        let data = try Data(contentsOf: root.appendingPathComponent("\(id).json"))
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let note = try readRecord(id, in: root)
         guard session.state == .idle, recorder.stopCount == 1, session.lastTranscript.isEmpty,
-              try decoder.decode(RecordingRecord.self, from: data).status == "cancelled" else {
+              note.status == "cancelled" else {
             throw SottoError("Cancelling during finalization lost the note or uploaded audio")
         }
     }
@@ -222,9 +298,7 @@ struct GroqClient {
         guard let id = session.activeRecordingID else { throw SottoError("Missing recording") }
         try FileManager.default.removeItem(at: root.appendingPathComponent("\(id).m4a"))
         await session.finish(recordingError: "Encoder failed")
-        let data = try Data(contentsOf: root.appendingPathComponent("\(id).json"))
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let note = try decoder.decode(RecordingRecord.self, from: data)
+        let note = try readRecord(id, in: root)
         guard session.state == .error, note.status == "failed", note.error == "Encoder failed" else {
             throw SottoError("The encoder lost the file and left a note marked as recording")
         }
@@ -272,9 +346,7 @@ struct GroqClient {
         }
         // The callback task retains the session until it has checked recording ownership.
         while pending != nil { await Task.yield() }
-        let data = try Data(contentsOf: root.appendingPathComponent("\(replacementID).json"))
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let replacement = try decoder.decode(RecordingRecord.self, from: data)
+        let replacement = try readRecord(replacementID, in: root)
         guard replacement.status == "recording", replacement.error == nil else {
             throw SottoError("An earlier recorder's delayed callback changed the replacement recording")
         }
@@ -301,9 +373,7 @@ struct GroqClient {
         guard session.state == .recording, session.activeRecordingID == replacementID else {
             throw SottoError("An earlier recording's cancelled expired deadline stopped the replacement recording")
         }
-        let data = try Data(contentsOf: root.appendingPathComponent("\(replacementID).json"))
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let replacement = try decoder.decode(RecordingRecord.self, from: data)
+        let replacement = try readRecord(replacementID, in: root)
         guard replacement.status == "recording", replacement.error == nil else {
             throw SottoError("An earlier recording's cancelled expired deadline changed the replacement metadata")
         }

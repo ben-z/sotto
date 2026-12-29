@@ -17,13 +17,16 @@ public struct GroqClient: Sendable {
     private typealias Response = (text: String, rawResponse: Data, requestID: String?)
     private let transcriptionEndpoint: URL
     private let uploadConfiguration: URLSessionConfiguration
+    private let temporaryDirectory: URL
     public init() {
         self.init(transcriptionEndpoint: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!)
     }
 
     // Internal test seam: production callers always use Groq's HTTPS endpoint.
-    init(transcriptionEndpoint: URL, uploadConfiguration: URLSessionConfiguration = .ephemeral) {
+    init(transcriptionEndpoint: URL, uploadConfiguration: URLSessionConfiguration = .ephemeral,
+         temporaryDirectory: URL = .temporaryDirectory) {
         self.transcriptionEndpoint = transcriptionEndpoint
+        self.temporaryDirectory = temporaryDirectory
         self.uploadConfiguration = uploadConfiguration.copy() as! URLSessionConfiguration
         self.uploadConfiguration.timeoutIntervalForRequest = 120
         self.uploadConfiguration.timeoutIntervalForResource = 180
@@ -52,33 +55,40 @@ public struct GroqClient: Sendable {
         case 429: throw SottoError("Groq rate limit reached (HTTP 429). Try again later; this does not mean the key is invalid.")
         default: throw SottoError("Groq check failed (HTTP \(statusCode)). Key validity could not be confirmed.")
         }
-        struct Models: Decodable { struct Model: Decodable { let id: String }; let data: [Model] }
+        struct Models: Decodable {
+            struct Model: Decodable { let id: String }
+            let data: [Model]
+        }
         let models = try JSONDecoder().decode(Models.self, from: data)
         guard models.data.contains(where: { $0.id == model }) else {
             throw SottoError("Key accepted, but \(model) is not listed by Groq.")
         }
     }
 
-    public func transcribe(file: URL, key: String, model: String, language: String?, prompt: String, trimWhitespace: Bool = true) async throws -> TranscriptionResult {
+    public func transcribe(file: URL, key: String, record: RecordingRecord, trimWhitespace: Bool) async throws -> TranscriptionResult {
+        try await transcribe(file: file, key: key, model: record.model, language: record.language,
+                             prompt: record.prompt, trimWhitespace: trimWhitespace)
+    }
+
+    public func transcribe(file: URL, key: String, model: String, language: String?, prompt: String,
+                           trimWhitespace: Bool = Configuration.defaultTrimWhitespace) async throws -> TranscriptionResult {
         try Task.checkCancellation()
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw SottoError("Audio must be nonempty; original is retained at \(file.path).") }
         guard !key.isEmpty else { throw SottoError("Groq API key is empty.") }
-        var fields = [("model", model), ("response_format", "verbose_json"), ("temperature", "0")]
-        if let language { fields.append(("language", language)) }
-        if !prompt.isEmpty { fields.append(("prompt", prompt)) }
-        let needsChunks = size >= Self.maximumAttachmentBytes
 
         // All parts share one session; timing covers the complete transcription.
         let session = URLSession(configuration: uploadConfiguration)
         defer { session.invalidateAndCancel() }
         let start = ContinuousClock.now
         let upload = { (audio: URL, context: String) in
-            var requestFields = fields
-            if prompt.isEmpty && !context.isEmpty { requestFields.append(("prompt", context)) }
-            return try await transcribeUpload(file: audio, key: key, fields: requestFields, session: session)
+            var fields = [("model", model), ("response_format", "verbose_json"), ("temperature", "0")]
+            if let language { fields.append(("language", language)) }
+            let requestPrompt = prompt.isEmpty ? context : prompt
+            if !requestPrompt.isEmpty { fields.append(("prompt", requestPrompt)) }
+            return try await transcribeUpload(file: audio, key: key, fields: fields, session: session)
         }
-        let response = if needsChunks {
+        let response = if size >= Self.maximumAttachmentBytes {
             try await transcribeChunks(file: file, trimWhitespace: trimWhitespace, upload: upload)
         } else {
             try await upload(file, "")
@@ -91,7 +101,7 @@ public struct GroqClient: Sendable {
     }
 
     private func transcribeChunks(file: URL, trimWhitespace: Bool, upload: (URL, String) async throws -> Response) async throws -> Response {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Sotto-chunks-\(UUID().uuidString)")
+        let directory = temporaryDirectory.appendingPathComponent("Sotto-chunks-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
         let chunk = directory.appendingPathComponent("chunk.wav")
@@ -161,7 +171,7 @@ public struct GroqClient: Sendable {
         let boundary = "Sotto-\(UUID().uuidString)"
         // Stream multipart to a temporary file; do not load an entire recording
         // into RAM. Upload file is deleted on success, failure, or cancellation.
-        let body = FileManager.default.temporaryDirectory.appendingPathComponent("\(boundary).multipart")
+        let body = temporaryDirectory.appendingPathComponent("\(boundary).multipart")
         defer { try? FileManager.default.removeItem(at: body) }
         try Self.writeMultipart(audio: file, destination: body, boundary: boundary, fields: fields)
         var request = URLRequest(url: transcriptionEndpoint)
@@ -171,7 +181,12 @@ public struct GroqClient: Sendable {
         let (data, response) = try await session.upload(for: request, fromFile: body)
         guard let response = response as? HTTPURLResponse else { throw SottoError("Groq returned a non-HTTP response.") }
         guard response.statusCode == 200 else {
-            let detail = String(decoding: data.prefix(2000), as: UTF8.self)
+            // Include the full key if an echo starts before the cutoff and ends beyond it.
+            var count = 2_000
+            if let echo = data.prefix(count + key.utf8.count - 1).range(of: Data(key.utf8), options: .backwards) {
+                count = max(count, echo.upperBound)
+            }
+            let detail = String(decoding: data.prefix(count), as: UTF8.self)
                 .replacingOccurrences(of: key, with: "[redacted]")
             if response.statusCode == 429 {
                 throw SottoError("Groq rate limit reached (HTTP 429). Audio-hour/day quotas apply even to split recordings. Wait for your quota to reset or check your plan at console.groq.com/settings/limits. \(detail)")
@@ -184,6 +199,9 @@ public struct GroqClient: Sendable {
     }
 
     static func writeMultipart(audio: URL, destination: URL, boundary: String, fields: [(String, String)]) throws {
+        // Only known extensions belong in the header, never a user-supplied filename.
+        let ext = audio.pathExtension.lowercased()
+        guard let mime = Archive.audioContentTypes[ext] else { throw SottoError("Unsupported audio extension.") }
         guard FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             throw SottoError("Cannot create temporary upload at \(destination.path).")
         }
@@ -193,9 +211,6 @@ public struct GroqClient: Sendable {
         for (name, value) in fields {
             try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
         }
-        // Fixed filename avoids header injection from a user-selected path.
-        let ext = audio.pathExtension.lowercased()
-        let mime = ext == "wav" ? "audio/wav" : ext == "mp3" ? "audio/mpeg" : "audio/mp4"
         try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.\(ext)\"\r\nContent-Type: \(mime)\r\n\r\n")
         let input = try FileHandle(forReadingFrom: audio)
         defer { try? input.close() }
