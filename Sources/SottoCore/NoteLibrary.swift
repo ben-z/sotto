@@ -218,7 +218,9 @@ public final class NoteLibrary: ObservableObject {
     }
 
     public func queue(_ note: RecordingRecord, duration: Double? = nil) throws {
-        let current = notes.first { $0.id == note.id } ?? note
+        guard let current = notes.first(where: { $0.id == note.id }) else {
+            throw SottoError("This note is no longer available.")
+        }
         var note = try queued(current)
         if let duration { note.durationSeconds = duration }
         try save(note)

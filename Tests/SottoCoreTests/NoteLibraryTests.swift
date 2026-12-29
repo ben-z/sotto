@@ -241,6 +241,21 @@ private func queuedNote(_ library: NoteLibrary) throws -> RecordingRecord {
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["\(active.id).json"])
 }
 
+@MainActor @Test func staleQueueRequestDoesNotRecreateARemovedNote() throws {
+    let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try! FileManager.default.removeItem(at: directory) }
+    let library = try NoteLibrary(directory: directory)
+    let note = try queuedNote(library)
+    // Sync can remove metadata before removing the corresponding audio.
+    let metadata = library.archive.metadataURL(note.id)
+    try FileManager.default.removeItem(at: metadata)
+    try library.reload()
+    #expect(throws: SottoError.self) { try library.queue(note) }
+    #expect(library.notes.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: metadata.path))
+    #expect(try Data(contentsOf: library.archive.audioURL(note)) == Data([1, 2, 3]))
+}
+
 @MainActor @Test func batchTranscriptionAndDeletionPublishOneListChangeEach() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try! FileManager.default.removeItem(at: directory) }
