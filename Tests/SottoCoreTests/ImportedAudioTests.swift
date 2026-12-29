@@ -150,3 +150,18 @@ private func importedAudioSnapshot(_ directory: URL) throws -> [String: Data] {
     }
     #expect(try FileManager.default.contentsOfDirectory(atPath: archive.directory.path).isEmpty)
 }
+
+@Test func audioValidationRereadsAReusedFileURL() throws {
+    let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try! FileManager.default.removeItem(at: directory) }
+    let audio = directory.appendingPathComponent("chunk.wav")
+    let other = directory.appendingPathComponent("other.wav")
+    try Data([1, 2, 3]).write(to: audio)
+    #expect(try Archive.audioByteCount(at: audio) == 3)
+    try Data([4]).write(to: audio)
+    #expect(try Archive.audioByteCount(at: audio) == 1)
+    try FileManager.default.moveItem(at: audio, to: other)
+    try FileManager.default.createSymbolicLink(at: audio, withDestinationURL: other)
+    #expect(throws: SottoError.self) { try Archive.audioByteCount(at: audio) }
+}
