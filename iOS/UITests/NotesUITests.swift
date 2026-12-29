@@ -2,13 +2,46 @@ import XCTest
 
 @MainActor
 final class NotesUITests: XCTestCase {
-    func testHistoryLoadsOnlyAsTheListScrolls() {
+    override func setUp() {
+        super.setUp()
         continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+    }
+
+    private func launchApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launch()
+        return app
+    }
+
+    private func attachScreenshot(_ name: String, in app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func waitForHistory(in app: XCUIApplication) {
+        let finished = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.progressIndicators.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 10), .completed)
+    }
+
+    // Bind by identifier while recording so a previous note cannot satisfy a save check or be deleted.
+    private func recordingRow(in app: XCUIApplication) -> XCUIElement {
+        let active = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "note-", "Recording")).firstMatch
+        if !active.exists { scrollToHistoryControl(active, in: app, towardStart: true) }
+        return app.buttons[active.identifier]
+    }
+
+    private func waitForSave(_ row: XCUIElement) {
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label ENDSWITH %@", "Audio saved"), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+    }
+
+    func testHistoryLoadsOnlyAsTheListScrolls() {
+        let app = launchApp()
         let newest = app.buttons["note-2020-01-01T00-02-04Z-ios-paging-fixture"]
         XCTAssertTrue(newest.waitForExistence(timeout: 10))
-        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !app.progressIndicators.firstMatch.exists }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        waitForHistory(in: app)
         let failure = app.staticTexts["Some earlier notes could not be loaded. You can still record."]
         let pagingRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "note-2020-01-01T"))
         let older = pagingRows.matching(NSPredicate(format: "identifier <= %@", "note-2020-01-01T00-01-14Z-ios-paging-fixture")).firstMatch
@@ -19,10 +52,10 @@ final class NotesUITests: XCTestCase {
         app.buttons["record-note"].tap()
         let stop = app.buttons["Stop recording"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        let saved = recordingRow(in: app)
         Thread.sleep(forTimeInterval: 1)
         stop.tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        waitForSave(saved)
         XCTAssertFalse(failure.exists, "The stationary list must not drain the remaining pages")
         XCTAssertFalse(older.exists)
         deleteNote(saved, in: app)
@@ -36,32 +69,28 @@ final class NotesUITests: XCTestCase {
         XCTAssertFalse(app.progressIndicators.firstMatch.exists)
         app.buttons["Technical details"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2020-01-01T00-00-00Z-ios-paging-fixture.json")).firstMatch.waitForExistence(timeout: 5))
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Older history page read failure"; attachment.lifetime = .keepAlways; add(attachment)
+        attachScreenshot("Older history page read failure", in: app)
         app.terminate()
     }
 
     func testPullToRefreshPreservesRecording() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let existing = app.buttons["note-ios-ui-fixture"]
         XCTAssertTrue(existing.waitForExistence(timeout: 10))
-        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !app.progressIndicators.firstMatch.exists }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        waitForHistory(in: app)
         XCTAssertFalse(app.buttons["Try again"].exists)
         app.buttons["record-note"].tap()
         let stop = app.buttons["Stop recording"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        let saved = recordingRow(in: app)
         app.collectionViews.firstMatch.swipeDown()
-        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !app.progressIndicators.firstMatch.exists }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed)
+        waitForHistory(in: app)
         XCTAssertTrue(stop.exists, "Refreshing must preserve the current recording")
         XCTAssertTrue(existing.exists)
         XCTAssertEqual(app.buttons.matching(identifier: "note-ios-ui-fixture").count, 1)
         XCTAssertFalse(app.buttons["Try again"].exists)
         stop.tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        waitForSave(saved)
         deleteNote(saved, in: app)
     }
 
@@ -134,8 +163,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testCorruptAudioDoesNotBlockPlaybackOrRecording() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let corrupt = app.buttons["note-ios-corrupt-audio-fixture"]
         XCTAssertTrue(corrupt.waitForExistence(timeout: 10))
         reveal(corrupt, in: app, inNoteList: true)
@@ -158,8 +186,7 @@ final class NotesUITests: XCTestCase {
         details.buttons["Copy details"].tap()
         XCTAssertFalse(details.exists)
         XCTAssertTrue(playbackError.isHittable)
-        let failure = XCTAttachment(screenshot: app.screenshot())
-        failure.name = "Corrupt audio playback failure"; failure.lifetime = .keepAlways; add(failure)
+        attachScreenshot("Corrupt audio playback failure", in: app)
         app.navigationBars.buttons["Notes"].tap()
 
         let playable = app.buttons["note-ios-playback-fixture"]
@@ -175,28 +202,26 @@ final class NotesUITests: XCTestCase {
         app.buttons["record-note"].tap()
         let stop = app.buttons["Stop recording"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10), "Recording must start after playback failure")
+        let saved = recordingRow(in: app)
         reveal(playable, in: app, inNoteList: true)
         playable.tap()
         XCTAssertFalse(app.buttons["Play recording"].isEnabled, "Playback must stay disabled during recording")
         app.navigationBars.buttons["Notes"].tap()
         stop.tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10), "Recording must save after playback failure")
+        waitForSave(saved)
         deleteNote(saved, in: app)
         deleteNote(corrupt, in: app)
         deleteNote(playable, in: app)
     }
 
     func testMicrophoneDenialStaysVisibleWithLongHistory() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let record = app.buttons["record-note"]
         XCTAssertTrue(record.waitForExistence(timeout: 10))
         XCTAssertTrue(record.isHittable)
         let firstNote = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "note-")).firstMatch
         XCTAssertTrue(firstNote.waitForExistence(timeout: 10))
-        let historyLoaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.progressIndicators.firstMatch)
-        XCTAssertEqual(XCTWaiter.wait(for: [historyLoaded], timeout: 10), .completed)
+        waitForHistory(in: app)
         XCTAssertFalse(app.buttons["Try again"].exists, "The long history fixture must load successfully")
         XCTAssertFalse(app.buttons["note-ios-feedback-fixture-00"].isHittable)
         record.tap()
@@ -212,13 +237,11 @@ final class NotesUITests: XCTestCase {
         XCTAssertTrue(details.staticTexts[message].isHittable)
         details.buttons["OK"].tap()
         XCTAssertTrue(record.isHittable)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Microphone denial with long history"; attachment.lifetime = .keepAlways; add(attachment)
+        attachScreenshot("Microphone denial with long history", in: app)
         app.terminate()
     }
 
     func testRecordingShortcutStartsAfterColdLaunch() {
-        continueAfterFailure = false
         let app = XCUIApplication()
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         addTeardownBlock {
@@ -242,8 +265,9 @@ final class NotesUITests: XCTestCase {
             app.activate()
             let stop = app.buttons["Stop recording"]
             XCTAssertTrue(stop.waitForExistence(timeout: 15), app.debugDescription)
-            let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved"))
-            let count = saved.count
+            let saved = recordingRow(in: app)
+            let savedNotes = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "Audio saved"))
+            let count = savedNotes.count
             Thread.sleep(forTimeInterval: 1)
             if round == 0 {
                 shortcuts.activate()
@@ -252,17 +276,16 @@ final class NotesUITests: XCTestCase {
                 XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "The shortcut must return to Sotto to stop and save")
                 app.activate()
             } else { stop.tap() }
-            let added = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in saved.count == count + 1 }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 10), .completed)
+            waitForSave(saved)
+            XCTAssertEqual(savedNotes.count, count + 1)
             XCTAssertFalse(stop.exists, "Stopping must finish recording")
             XCTAssertFalse(app.staticTexts["error-summary"].exists, "Saving must not report a recording error")
-            deleteNote(saved.firstMatch, in: app)
+            deleteNote(saved, in: app)
         }
     }
 
     func testUnreadableNoteDoesNotBlockRecording() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let failure = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "load earlier notes")).firstMatch
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "note-ios-")).firstMatch.waitForExistence(timeout: 10))
         let progress = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ of [0-9]+ notes loaded")).firstMatch
@@ -281,11 +304,10 @@ final class NotesUITests: XCTestCase {
         XCTAssertFalse(app.progressIndicators.firstMatch.exists)
         app.buttons["record-note"].tap()
         XCTAssertTrue(app.buttons["Stop recording"].waitForExistence(timeout: 10))
+        let saved = recordingRow(in: app)
         Thread.sleep(forTimeInterval: 1)
         app.buttons["Stop recording"].tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved")).firstMatch
-        scrollToHistoryControl(saved, in: app, towardStart: true)
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        waitForSave(saved)
         scrollToHistoryControl(app.buttons["Try again"], in: app, towardStart: false)
         app.buttons["Try again"].tap()
         scrollToHistoryControl(progress, in: app, towardStart: false)
@@ -299,8 +321,7 @@ final class NotesUITests: XCTestCase {
         scrollToHistoryControl(app.buttons["Copy details"], in: app, towardStart: false)
         app.buttons["Copy details"].tap()
         XCTAssertTrue(app.buttons["Details copied"].exists)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Library read failure details"; attachment.lifetime = .keepAlways; add(attachment)
+        attachScreenshot("Library read failure details", in: app)
         scrollToHistoryControl(app.buttons["Technical details"], in: app, towardStart: true)
         app.buttons["Technical details"].tap()
         scrollToHistoryControl(saved, in: app, towardStart: true)
@@ -321,8 +342,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testRecordingLimitPersistsAndStopsAtCapturedDeadline() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         func openLimit() -> XCUIElement {
             app.buttons["Settings"].tap()
             let field = app.textFields["Maximum recording duration in minutes"]
@@ -343,31 +363,29 @@ final class NotesUITests: XCTestCase {
         app.terminate(); app.launch()
         XCTAssertEqual(openLimit().value as? String, "1")
         app.buttons["Done"].tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved"))
-        let previousID = saved.firstMatch.exists ? saved.firstMatch.identifier : ""
         app.buttons["record-note"].tap()
         XCTAssertTrue(app.buttons["Stop recording"].waitForExistence(timeout: 10))
+        let saved = recordingRow(in: app)
         _ = openLimit()
         app.buttons["Reset to 3 hours"].tap()
         XCTAssertEqual(limit.value as? String, "180")
         app.buttons["Done"].tap()
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !app.buttons["Stop recording"].exists && saved.firstMatch.exists && saved.firstMatch.identifier != previousID
+            !app.buttons["Stop recording"].exists && saved.exists && saved.label.hasSuffix("Audio saved")
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 70), .completed,
                        "Changing Settings must not extend the active recording's one-minute deadline")
-        saved.firstMatch.tap()
+        saved.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "0:59|1:0[0-2]")).firstMatch.waitForExistence(timeout: 5),
                       "The one-minute recording must not gain several seconds of timer tolerance")
         app.terminate(); app.launch()
         XCTAssertEqual(openLimit().value as? String, "180")
         app.buttons["Done"].tap()
-        deleteNote(saved.firstMatch, in: app)
+        deleteNote(saved, in: app)
     }
 
     func testLanguageSelectionPersists() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
         app.buttons["Settings"].tap()
         app.buttons["language-picker"].tap()
@@ -375,8 +393,7 @@ final class NotesUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap(); search.typeText("Japanese")
         XCTAssertTrue(app.buttons["language-ja"].waitForExistence(timeout: 5))
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Language search"; attachment.lifetime = .keepAlways; add(attachment)
+        attachScreenshot("Language search", in: app)
         app.buttons["language-ja"].tap()
         app.terminate(); app.launch()
         app.buttons["Settings"].tap()
@@ -392,8 +409,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testLocationOptIn() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
         enableLocation(in: app)
         let location = app.switches["Save recording location"]
@@ -403,22 +419,19 @@ final class NotesUITests: XCTestCase {
     }
 
     func testBackToBackRecordingsKeepTheirLocations() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
         enableLocation(in: app)
         app.buttons["Done"].tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved"))
         var noteIDs: [String] = []
         for _ in 0..<2 {
-            let previousID = saved.firstMatch.exists ? saved.firstMatch.identifier : nil
             app.buttons["record-note"].tap()
             XCTAssertTrue(app.buttons["Stop recording"].waitForExistence(timeout: 15))
+            let saved = recordingRow(in: app)
             Thread.sleep(forTimeInterval: 1)
             app.buttons["Stop recording"].tap()
-            let added = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in saved.firstMatch.exists && saved.firstMatch.identifier != previousID }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 10), .completed)
-            noteIDs.append(saved.firstMatch.identifier)
+            waitForSave(saved)
+            noteIDs.append(saved.identifier)
         }
         XCTAssertEqual(Set(noteIDs).count, 2)
         for id in noteIDs {
@@ -430,8 +443,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testBatchDeletionAndCancel() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 10))
         app.buttons["Select"].tap()
         app.buttons["note-ios-delete-fixture-a"].tap()
@@ -454,8 +466,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testLongPressAndSwipeDeletionCancel() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let fixture = app.buttons["note-ios-ui-fixture"]
         XCTAssertTrue(fixture.waitForExistence(timeout: 10))
         fixture.press(forDuration: 1)
@@ -472,8 +483,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testQuickRenameAndRetranscriptionOptions() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let fixture = app.buttons["note-ios-ui-fixture"]
         XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.tap()
         app.buttons["Rename note"].tap()
@@ -495,14 +505,11 @@ final class NotesUITests: XCTestCase {
         title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Quick title".count))
         title.typeText("UI test fixture")
         app.alerts.buttons["Save"].tap()
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Note details"; attachment.lifetime = .keepAlways; add(attachment)
+        attachScreenshot("Note details", in: app)
     }
 
     func testEditedNoteSurvivesRelaunch() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchApp()
         let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI test fixture")).firstMatch
         XCTAssertTrue(fixture.waitForExistence(timeout: 10), "Run scripts/seed-ios-fixture.py before this test")
         fixture.tap()
@@ -517,15 +524,11 @@ final class NotesUITests: XCTestCase {
         app.terminate(); app.launch()
         fixture.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added locally.")).firstMatch.waitForExistence(timeout: 5))
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Edited retained note"; attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("Edited retained note", in: app)
     }
 
     func testKeyOnboarding() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchApp()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
         app.buttons["Settings"].tap()
         XCTAssertTrue(app.secureTextFields["Groq API key"].waitForExistence(timeout: 5))
@@ -537,7 +540,6 @@ final class NotesUITests: XCTestCase {
     }
 
     func testRejectedKeyIsNotSaved() {
-        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--reject-key-check"]
         app.launch()
@@ -550,9 +552,7 @@ final class NotesUITests: XCTestCase {
         XCTAssertTrue(save.isEnabled)
         save.tap()
         XCTAssertTrue(app.staticTexts["Key verification rejected by the UI-test fixture."].waitForExistence(timeout: 5))
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Rejected Groq key"; attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("Rejected Groq key", in: app)
         app.terminate(); app.launch()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
         app.buttons["Settings"].tap()
@@ -560,9 +560,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testRecordEditAndRecoverWithoutKey() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchApp()
         let record = app.buttons["record-note"]
         XCTAssertTrue(record.waitForExistence(timeout: 10))
         enableLocation(in: app)
@@ -571,24 +569,21 @@ final class NotesUITests: XCTestCase {
         record.tap()
         let stop = app.buttons["Stop recording"]
         XCTAssertTrue(stop.waitForExistence(timeout: 15), "Recording must become responsive")
-        let recordingImage = XCTAttachment(screenshot: app.screenshot())
-        recordingImage.name = "Recording"; recordingImage.lifetime = .keepAlways
-        add(recordingImage)
+        attachScreenshot("Recording", in: app)
         // A one-shot location request needs foreground access before backgrounding.
-        let recordingRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "note-", "Recording")).firstMatch
-        XCTAssertTrue(recordingRow.waitForExistence(timeout: 5)); recordingRow.tap()
+        let saved = recordingRow(in: app)
+        saved.tap()
         XCTAssertTrue(app.buttons["Rename note"].isEnabled)
         XCTAssertFalse(app.buttons["Recover note…"].exists)
         XCTAssertTrue(app.buttons["recording-location"].waitForExistence(timeout: 10), "The simulated location must arrive before backgrounding")
         app.navigationBars.buttons["Notes"].tap()
         // The wait gives the encoder enough audio to produce a playable file.
-        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio saved")).firstMatch
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2)
         app.activate()
         XCTAssertTrue(stop.waitForExistence(timeout: 10), "Recording must survive backgrounding")
         stop.tap()
-        XCTAssertTrue(saved.waitForExistence(timeout: 10), "Recording must save without a Groq key")
+        waitForSave(saved)
         XCTAssertFalse(app.staticTexts["error-summary"].exists, "Saving without a key must not show an error on the note list")
         saved.tap()
         XCTAssertTrue(app.buttons["recording-location"].waitForExistence(timeout: 10), "The simulated location must be saved with the recording")
@@ -610,19 +605,16 @@ final class NotesUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["An editable local note."].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()
-        let restored = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
-        XCTAssertTrue(restored.waitForExistence(timeout: 10))
-        restored.tap()
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.label.contains(title))
+        saved.tap()
         XCTAssertTrue(app.staticTexts["An editable local note."].exists)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Retained voice note"; attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot("Retained voice note", in: app)
         app.navigationBars.buttons["Notes"].tap()
-        deleteNote(restored, in: app)
+        deleteNote(saved, in: app)
     }
     func testTranscriptReplacesEditedNoteOnlyAfterConfirmation() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let fixture = app.buttons["note-ios-ui-fixture"]
         XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.tap()
         XCTAssertTrue(app.buttons["Edit note"].waitForExistence(timeout: 5))
@@ -647,8 +639,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testUnfinishedNoteRequiresExplicitRecovery() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let row = app.buttons["note-ios-recovery-fixture"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Unfinished recording"))
@@ -678,8 +669,7 @@ final class NotesUITests: XCTestCase {
     }
 
     func testUnreadableEditedTextRemainsUntilExplicitReplacement() {
-        continueAfterFailure = false
-        let app = XCUIApplication(); app.launch()
+        let app = launchApp()
         let fixture = app.buttons["note-ios-unreadable-text-fixture"]
         XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.tap()
         let error = app.staticTexts["note-text-read-error"]
