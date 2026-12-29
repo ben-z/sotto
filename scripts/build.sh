@@ -16,9 +16,10 @@ bin_dir=$(swift build "${build_args[@]}" --show-bin-path)
 app="${SOTTO_APP_PATH:-$PWD/.build/Sotto.app}"
 [[ "$app" = /* && "$app" = *.app ]] || { print -u2 'SOTTO_APP_PATH must be an absolute .app path'; exit 1; }
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin_dir/sotto" "$app/Contents/MacOS/sotto"
+# Keep symbols and the matching dSYM in the build directory. Omit the local debug map from the app.
+xcrun strip -S -o "$app/Contents/MacOS/sotto" "$bin_dir/sotto"
 cp Resources/Sotto.icns "$app/Contents/Resources/Sotto.icns"
-rm -rf "$app/Contents/Resources/SottoStatus"
+rm -rf -- "${app:?}/Contents/Resources/SottoStatus"
 mkdir -p "$app/Contents/Resources/SottoStatus"
 cp Resources/SottoStatus/*.png "$app/Contents/Resources/SottoStatus/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
