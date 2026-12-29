@@ -6,7 +6,7 @@ import SottoCore
 import UIKit
 
 @MainActor
-final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLocationManagerDelegate {
+final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     static let shared = NotesStore()
     enum LibraryState {
         case idle
@@ -39,7 +39,8 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     @Published private(set) var preparing = false
     var isRecordingOrPreparing: Bool { preparing || recording != nil }
     @Published var error: String?
-    @Published private(set) var playingID: String?
+    @Published private var playback: NotePlayback?
+    var playingID: String? { playback?.id }
     @Published private(set) var keyStored = false
     @Published var locationEnabled = UserDefaults.standard.bool(forKey: "notes.location") {
         didSet {
@@ -61,7 +62,6 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     private var locationRequests: [ObjectIdentifier: (manager: CLLocationManager, noteID: String)] = [:]
     private let recorder = Recorder()
     private let log = Logger(subsystem: "dev.sotto.notes", category: "audio")
-    private var player: AVAudioPlayer?
     private var worker: Task<Void, Never>?
     private var pendingTranscriptions: Set<String> = []
     private var deadline: Task<Void, Never>?
@@ -388,10 +388,10 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
             try session.setCategory(.playback)
             try session.setActive(true)
             do {
-                let value = try AVAudioPlayer(contentsOf: library.archive.audioURL(note))
-                value.delegate = self
-                guard value.play() else { throw SottoError("This recording could not be played.") }
-                player = value; playingID = note.id
+                playback = try NotePlayback(note, in: library.archive) { [weak self] message in
+                    self?.stopPlayback()
+                    if let message { self?.error = message }
+                }
             } catch {
                 do { try session.setActive(false) }
                 catch let cleanupError {
@@ -403,30 +403,10 @@ final class NotesStore: NSObject, ObservableObject, AVAudioPlayerDelegate, CLLoc
     }
 
     func stopPlayback() {
-        guard let player else { return }
-        player.delegate = nil
-        player.stop()
-        self.player = nil
-        playingID = nil
+        guard let playback else { return }
+        playback.stop()
+        self.playback = nil
         do { try AVAudioSession.sharedInstance().setActive(false) } catch { self.error = error.localizedDescription }
-    }
-
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        playbackEnded(player, message: flag ? nil : "Playback stopped unexpectedly. The original audio is retained.")
-    }
-
-    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        playbackEnded(player, message: error?.localizedDescription ?? "This recording could not be decoded.")
-    }
-
-    nonisolated private func playbackEnded(_ player: AVAudioPlayer, message: String?) {
-        // Retain the non-Sendable source across dispatch; the handler only compares its identity.
-        nonisolated(unsafe) let source = player
-        Task { @MainActor in
-            guard self.player === source else { return }
-            self.stopPlayback()
-            if let message { self.error = message }
-        }
     }
 }
 

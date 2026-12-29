@@ -196,7 +196,12 @@ final class NotesUITests: XCTestCase {
         let playing = app.buttons["Stop playback"]
         XCTAssertTrue(playing.waitForExistence(timeout: 5), "Valid audio must play after corrupt audio fails")
         playing.tap()
-        XCTAssertTrue(app.buttons["Play recording"].waitForExistence(timeout: 5))
+        let play = app.buttons["Play recording"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        XCTAssertTrue(playing.waitForExistence(timeout: 5))
+        XCTAssertTrue(play.waitForExistence(timeout: 15), "Finishing the ten-second clip must reset playback")
+        XCTAssertFalse(playbackError.exists)
         app.navigationBars.buttons["Notes"].tap()
 
         app.buttons["record-note"].tap()
