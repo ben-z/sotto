@@ -175,7 +175,8 @@ func rejectsInvalidLanguageCodes(_ language: String) {
     defer { try? FileManager.default.removeItem(at: file) }
     try Data().write(to: file)
     do {
-        _ = try await GroqClient().transcribe(file: file, key: "test-not-a-credential", model: "whisper-large-v3-turbo", language: "en", prompt: "")
+        _ = try await GroqClient().transcribe(file: file, key: "test-not-a-credential", model: Configuration.defaultModel,
+                                             language: Configuration.defaultLanguage, prompt: "", trimWhitespace: Configuration.defaultTrimWhitespace)
         Issue.record("Empty audio was accepted")
     } catch {
         #expect(error.localizedDescription.contains("Audio must be nonempty"))

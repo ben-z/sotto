@@ -19,12 +19,12 @@ public struct GroqClient: Sendable {
     private let uploadConfiguration: URLSessionConfiguration
     private let temporaryDirectory: URL
     public init() {
-        self.init(transcriptionEndpoint: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!)
+        self.init(transcriptionEndpoint: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!,
+                  uploadConfiguration: .ephemeral, temporaryDirectory: .temporaryDirectory)
     }
 
     // Internal test seam: production callers always use Groq's HTTPS endpoint.
-    init(transcriptionEndpoint: URL, uploadConfiguration: URLSessionConfiguration = .ephemeral,
-         temporaryDirectory: URL = .temporaryDirectory) {
+    init(transcriptionEndpoint: URL, uploadConfiguration: URLSessionConfiguration, temporaryDirectory: URL) {
         self.transcriptionEndpoint = transcriptionEndpoint
         self.temporaryDirectory = temporaryDirectory
         self.uploadConfiguration = uploadConfiguration.copy() as! URLSessionConfiguration
@@ -71,7 +71,7 @@ public struct GroqClient: Sendable {
     }
 
     public func transcribe(file: URL, key: String, model: String, language: String?, prompt: String,
-                           trimWhitespace: Bool = Configuration.defaultTrimWhitespace) async throws -> TranscriptionResult {
+                           trimWhitespace: Bool) async throws -> TranscriptionResult {
         try Task.checkCancellation()
         let size = try Archive.audioByteCount(at: file)
         guard !key.isEmpty else { throw SottoError("Groq API key is empty.") }

@@ -31,7 +31,7 @@ struct MemoryWorkload {
         }
         let directory = URL(fileURLWithPath: args[1], isDirectory: true)
         let archive = try Archive(directory: directory.appendingPathComponent("archive"))
-        let client = GroqClient(transcriptionEndpoint: endpoint)
+        let client = GroqClient(transcriptionEndpoint: endpoint, uploadConfiguration: .ephemeral, temporaryDirectory: .temporaryDirectory)
         phase("warmup")
         for name in ["short", "long", "chunked"] {
             try await transcribe(name, directory: directory, archive: archive, client: client)

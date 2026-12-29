@@ -203,7 +203,8 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
             let handle = try FileHandle(forWritingTo: file)
             try handle.truncate(atOffset: UInt64(bytes)); try handle.close()
             UploadFixture.reset()
-            _ = try await client.transcribe(file: file, key: "fixture-key", model: "whisper-large-v3-turbo", language: nil, prompt: "")
+            _ = try await client.transcribe(file: file, key: "fixture-key", model: "whisper-large-v3-turbo",
+                                            language: nil, prompt: "", trimWhitespace: true)
             try expect(UploadFixture.count == 1, "Sub-25 MB import required local decoding")
         }
     }
@@ -220,7 +221,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
             let files = try FileManager.default.contentsOfDirectory(atPath: uploads.path)
             try expect(files.isEmpty, "Temporary files leaked after \(operation): \(files)")
         }
-        func transcribe(_ file: URL, trimWhitespace: Bool = Configuration.defaultTrimWhitespace) async throws -> TranscriptionResult {
+        func transcribe(_ file: URL, trimWhitespace: Bool) async throws -> TranscriptionResult {
             let record = RecordingRecord(id: "fixture", model: "whisper-large-v3-turbo", language: "en",
                                          prompt: "", contextTerms: [], audioFile: file.lastPathComponent)
             return try await client.transcribe(file: file, key: "fixture-key", record: record, trimWhitespace: trimWhitespace)
@@ -229,7 +230,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
         try checkCleanup(after: "direct imports")
 
         UploadFixture.reset()
-        let result = try await transcribe(source)
+        let result = try await transcribe(source, trimWhitespace: true)
         try expect(UploadFixture.count == 2, "Expected two uploads")
         try expect(result.text == "Part 1.\n\nPart 2.", "Transcript order or trimming changed")
         let raw = try JSONSerialization.jsonObject(with: result.rawResponse) as! [String: Any]
@@ -250,7 +251,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
             let payloads: [[String: Any]] = [["text": first, "extra": ["unmodified": [1, 2, 3]]], ["text": second]]
             let encoded = try payloads.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
             UploadFixture.reset(payloads: encoded)
-            let joined = try await transcribe(source)
+            let joined = try await transcribe(source, trimWhitespace: true)
             try expect(UploadFixture.count == 2 && joined.text == expected, "Paragraph content changed")
             let envelope = try JSONSerialization.jsonObject(with: joined.rawResponse) as! [String: Any]
             try expect(envelope["text"] as? String == expected, "Saved transcript differs from returned text")
@@ -271,7 +272,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
 
         UploadFixture.reset(failingRequest: 2)
         do {
-            _ = try await transcribe(source)
+            _ = try await transcribe(source, trimWhitespace: true)
             throw SottoError("Partial transcript reported as complete")
         } catch {
             let message = error.localizedDescription
@@ -285,7 +286,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
         UploadFixture.reset()
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await transcribe(source)
+            return try await transcribe(source, trimWhitespace: true)
         }
         do { _ = try await task.value; throw SottoError("Cancellation ignored") }
         catch is CancellationError { }
@@ -294,7 +295,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
 
         UploadFixture.reset(blockedRequest: 2)
         let inFlight = Task {
-            try await transcribe(source)
+            try await transcribe(source, trimWhitespace: true)
         }
         let deadline = Date().addingTimeInterval(10)
         while UploadFixture.count < 2 && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
