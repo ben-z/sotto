@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import http.server
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,10 +15,9 @@ import threading
 import time
 import wave
 
+import benchmark_metrics as memory
+
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location('memory', ROOT / 'scripts/benchmark-memory.py')
-memory = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(memory)
 PHASES = ('warmup', 'idle_before', 'short_upload', 'long_upload', 'chunked_upload', 'idle_after')
 BUDGET_FILE = ROOT / 'scripts/ci-memory/budgets.json'
 FIXTURES = {'short': 60, 'long': 600, 'chunked': 10800}
@@ -218,10 +216,7 @@ def run(output):
                            if 'GITHUB_RUN_ID' in os.environ else None))
     lines = ['# CI resource benchmark', '', report['workload'], '',
              f"Commit `{report['commit']}` · {report['architecture']} · macOS {report['macos']} · image `{report['image']}`", '',
-             '| Phase | Footprint median / peak (MiB) | Peak RSS (MiB) | CPU (% one core) |',
-             '| --- | ---: | ---: | ---: |']
-    for phase, row in summary.items():
-        lines.append(f"| {phase} | {row['footprint_median_mib']:.1f} / {row['footprint_peak_mib']:.1f} | {row['rss_peak_mib']:.1f} | {row['cpu_percent']:.2f} |")
+             *memory.summary_table(summary)]
     lines += ['', f'Packaged native app: {bundle_bytes:,} file bytes.',
               'Protocol v4: six timestamped words per second (64,800 unique words per three-hour recording); one warm-up of all workloads, then three cycles each of 60-second, 600-second, and three-hour deterministic PCM WAV fixtures. The three-hour recording uses 18 contiguous uploads, exercising decoding, pause scanning, preceding-text context, multipart construction, and archive completion. All 80 uploads must complete.',
               'Five-second idle windows before/after; 20 ms sampling. Fixture server: 2 ms per 64 KiB read + 250 ms response delay. Server/sampler excluded. No microphone, Keychain, clipboard, UI, Groq service, or real transcription inference.',

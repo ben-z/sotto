@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks of memory accounting and failure behavior; no Groq requests."""
+import argparse
 import importlib.util
 import os
 from pathlib import Path
@@ -11,9 +12,8 @@ import tempfile
 import json
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('benchmark', Path(__file__).with_name('benchmark-memory.py'))
-benchmark = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(benchmark)
+import benchmark_metrics as benchmark
+
 ci_spec = importlib.util.spec_from_file_location('ci_benchmark', Path(__file__).with_name('benchmark-ci.py'))
 ci = importlib.util.module_from_spec(ci_spec)
 ci_spec.loader.exec_module(ci)
@@ -82,7 +82,7 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_missing_chunked_phase_is_failure(self):
         with self.assertRaisesRegex(RuntimeError, 'chunked_upload'):
-            ci.memory.summarize([dict(row, phase='chunked_upload') for row in fixture()][:1], ('chunked_upload',))
+            benchmark.summarize([dict(row, phase='chunked_upload') for row in fixture()][:1], ('chunked_upload',))
 
     def test_incomplete_workload_retains_failure_report(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True):
@@ -107,7 +107,7 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_invalid_numbers_fail(self):
         for value in ('0', '-1', 'nan', 'inf'):
-            with self.assertRaises(benchmark.argparse.ArgumentTypeError):
+            with self.assertRaises(argparse.ArgumentTypeError):
                 benchmark.positive(value)
 
     def test_native_sampler_reports_real_process_memory(self):

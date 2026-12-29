@@ -13,7 +13,7 @@ struct MemoryWorkload {
         record.audioFile = record.id + ".wav"
         try FileManager.default.copyItem(at: directory.appendingPathComponent(name + ".wav"), to: archive.audioURL(record))
         let result = try await client.transcribe(file: archive.audioURL(record), key: "benchmark-fixture-key",
-            model: record.model, language: record.language, prompt: "")
+            record: record, trimWhitespace: true)
         let seconds = name == "chunked" ? 10800 : name == "long" ? 600 : 60
         let words = (0..<(seconds * 6)).map { "word\($0)" }
         let expected = name == "chunked"
