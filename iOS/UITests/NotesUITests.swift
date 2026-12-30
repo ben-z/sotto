@@ -158,8 +158,15 @@ final class NotesUITests: XCTestCase {
         let delete = app.buttons["Delete note"]
         reveal(delete, in: app, inNoteList: false)
         delete.tap()
+        confirmDeletion(of: [id], in: app)
+    }
+
+    private func confirmDeletion(of ids: [String], in app: XCUIApplication) {
         app.buttons["Delete permanently"].tap()
-        XCTAssertFalse(app.buttons[id].exists)
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        for id in ids {
+            XCTAssertTrue(app.buttons[id].waitForNonExistence(timeout: 5), "Deleted note still visible: \(id)")
+        }
     }
 
     func testCorruptAudioDoesNotBlockPlaybackOrRecording() {
@@ -449,8 +456,7 @@ final class NotesUITests: XCTestCase {
         for id in noteIDs { app.buttons[id].tap() }
         XCTAssertTrue(app.staticTexts["2 selected"].exists)
         app.buttons["Delete"].tap()
-        app.buttons["Delete permanently"].tap()
-        for id in noteIDs { XCTAssertFalse(app.buttons[id].exists) }
+        confirmDeletion(of: noteIDs, in: app)
     }
 
     func testBatchDeletionAndCancel() {
@@ -468,9 +474,7 @@ final class NotesUITests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["note-ios-delete-fixture-a"].exists)
         app.buttons["Delete"].tap()
-        app.buttons["Delete permanently"].tap()
-        XCTAssertFalse(app.buttons["note-ios-delete-fixture-a"].exists)
-        XCTAssertFalse(app.buttons["note-ios-delete-fixture-b"].exists)
+        confirmDeletion(of: ["note-ios-delete-fixture-a", "note-ios-delete-fixture-b"], in: app)
         app.terminate(); app.launch()
         XCTAssertTrue(app.buttons["note-ios-ui-fixture"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["note-ios-delete-fixture-a"].exists)
