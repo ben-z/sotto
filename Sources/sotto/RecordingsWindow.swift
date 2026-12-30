@@ -154,6 +154,8 @@ private struct RecordingsView: View {
                         ProgressView(value: Double(loaded), total: Double(max(total, 1))) {
                             Text("Loaded \(loaded) of \(total) notes")
                         }
+                    } else if model.loading {
+                        ProgressView("Opening recordings…")
                     }
                     HistoryPagingFooter(viewport: geometry.frame(in: .global), loading: model.loading,
                                         canLoadMore: library.hasMoreHistory && model.historyFailure == nil && !model.working && !model.editing) { model.loadMore() }

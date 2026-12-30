@@ -115,9 +115,9 @@ struct NotesView: View {
                         }
                     }
                     HistoryStatus(store: store)
-                    if library.hasMoreHistory || store.openingLibrary {
+                    if library.hasMoreHistory {
                         HistoryPagingFooter(viewport: geometry.frame(in: .global), loading: store.openingLibrary,
-                                            canLoadMore: library.hasMoreHistory && historyReady) {
+                                            canLoadMore: historyReady) {
                             Task { await store.loadMoreHistory() }
                         }
                     }
