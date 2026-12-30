@@ -5,17 +5,16 @@ import SottoCore
 
 @MainActor
 final class Agent: NSObject, NSApplicationDelegate {
-    private(set) var session: Session
+    private var session: Session
     private var recordingsWindow: RecordingsWindow?
     private var settingsWindow: SettingsWindow?
     private let updates = UpdateChecker()
     private var hotkey: Hotkey?
     private let statusLine = NSMenuItem(title: "Ready", action: nil, keyEquivalent: "")
-    private var recordingAction: NSMenuItem?
-    private var cancelAction: NSMenuItem?
-    private var copyAction: NSMenuItem?
-    private var artwork: SottoStatusArtwork?
-    private var item: NSStatusItem?
+    private let recordingAction = NSMenuItem(title: "", action: #selector(toggle), keyEquivalent: "")
+    private let cancelAction = NSMenuItem(title: "Cancel (keep audio)", action: #selector(cancel), keyEquivalent: "")
+    private let copyAction = NSMenuItem(title: "Copy Last Transcript", action: #selector(copyLastTranscript), keyEquivalent: "")
+    private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let indicator = RecordingIndicator()
     private var signals: [DispatchSourceSignal] = []
     private var pasteTarget: NSRunningApplication?
@@ -26,22 +25,21 @@ final class Agent: NSObject, NSApplicationDelegate {
         super.init()
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    private func installMainMenu() {
         let mainMenu = NSMenu()
-        let appMenu = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title: title)
+            mainMenu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+        let appMenu = submenu("Sotto")
         appMenu.addItem(withTitle: "About Sotto", action: #selector(about), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Sotto", action: #selector(quit), keyEquivalent: "q").target = self
-        let appItem = NSMenuItem()
-        appItem.submenu = appMenu
-        mainMenu.addItem(appItem)
-        let fileMenu = NSMenu(title: "File")
+        let fileMenu = submenu("File")
         fileMenu.addItem(withTitle: "Recordings…", action: #selector(openRecordings), keyEquivalent: "1").target = self
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
-        fileItem.submenu = fileMenu
-        mainMenu.addItem(fileItem)
-        let editMenu = NSMenu(title: "Edit")
+        let editMenu = submenu("Edit")
         for (title, action, key) in [
             ("Undo", Selector(("undo:")), "z"),
             ("Cut", #selector(NSText.cut(_:)), "x"),
@@ -51,25 +49,23 @@ final class Agent: NSObject, NSApplicationDelegate {
         ] {
             editMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
         }
-        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
-        editItem.submenu = editMenu
-        mainMenu.addItem(editItem)
         NSApp.mainMenu = mainMenu
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installMainMenu()
         AppLog.shared.record("Started · \(BuildInfo.diagnostics)")
         do {
             try FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
             lockFD = Darwin.open(Paths.support.appendingPathComponent("agent.lock").path, O_CREAT | O_RDWR, 0o600)
             guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw SottoError("Another Sotto agent is already running, or the lock file is unavailable.") }
-            hotkey = try Hotkey(keyCode: session.configuration.hotkeyKeyCode, modifiers: session.configuration.hotkeyModifiers) { [weak self] pressed in
-                guard let self else { return }
-                if pressed, self.settingsWindow?.captureCurrentShortcut() == true { return }
-                if pressed { self.toggle() }
-                else if self.session.configuration.hotkeyMode == "hold" { Task { await self.session.finish() } }
-            }
+            hotkey = try registerShortcut(session.configuration)
             guard let resources = Bundle.main.resourceURL else { throw SottoError("Sotto app resources are missing.") }
-            artwork = try SottoStatusArtwork(resourceDirectory: resources.appendingPathComponent("SottoStatus"))
-            item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item?.menu = makeStatusMenu()
+            guard let button = item.button else { throw SottoError("Sotto’s menu bar button is unavailable.") }
+            button.image = try SottoStatusArtwork.load(from: resources.appendingPathComponent("SottoStatus"))
+            button.imagePosition = .imageLeading
+            button.setAccessibilityLabel("Sotto")
+            item.menu = makeStatusMenu()
             connectSession()
             installSignal(SIGUSR1) { [weak self] in self?.toggle() }
             installSignal(SIGUSR2) { [weak self] in self?.cancel() }
@@ -83,28 +79,41 @@ final class Agent: NSObject, NSApplicationDelegate {
             }
         } catch {
             fputs("Sotto startup failed: \(error.localizedDescription)\n", stderr)
-            try? JSONFile.write(["state": "startup_failed", "message": error.localizedDescription], to: Paths.status)
+            do { try JSONFile.write(["state": "startup_failed", "message": error.localizedDescription], to: Paths.status) }
+            catch { AppLog.shared.record("Cannot save startup status: \(error.localizedDescription)", error: true) }
             CLI.showStartupError(error)
             exit(1)
         }
     }
 
-    func makeStatusMenu() -> NSMenu {
+    private func registerShortcut(_ config: Configuration) throws -> Hotkey {
+        var capturedBySettings = false
+        return try Hotkey(config.shortcut) { [weak self] pressed in
+            guard let self else { return }
+            if pressed {
+                capturedBySettings = self.settingsWindow?.captureCurrentShortcut() == true
+                if !capturedBySettings { self.toggle() }
+            } else if !capturedBySettings && self.session.configuration.hotkeyMode == "hold" {
+                Task { await self.session.finish() }
+            }
+        }
+    }
+
+    private func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         statusLine.isEnabled = false
         menu.addItem(statusLine)
-        for (title, action) in [("Start / Stop", #selector(toggle)), ("Cancel (keep audio)", #selector(cancel)), ("Copy Last Transcript", #selector(copyLastTranscript)), ("Recordings…", #selector(openRecordings)), ("Settings…", #selector(editConfig)), ("Quit Sotto", #selector(quit))] {
-            if action == #selector(copyLastTranscript) || action == #selector(editConfig) {
-                menu.addItem(.separator())
-            }
-            if action == #selector(editConfig) { menu.addItem(updates.downloadItem) }
-            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            entry.target = self; menu.addItem(entry)
-            if action == #selector(toggle) { recordingAction = entry }
-            if action == #selector(cancel) { cancelAction = entry }
-            if action == #selector(copyLastTranscript) { copyAction = entry }
-        }
+        for entry in [recordingAction, cancelAction, copyAction] { entry.target = self }
+        menu.addItem(recordingAction)
+        menu.addItem(cancelAction)
+        menu.addItem(.separator())
+        menu.addItem(copyAction)
+        menu.addItem(withTitle: "Recordings…", action: #selector(openRecordings), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(updates.downloadItem)
+        menu.addItem(withTitle: "Settings…", action: #selector(editConfig), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Quit Sotto", action: #selector(quit), keyEquivalent: "").target = self
         return menu
     }
 
@@ -115,17 +124,21 @@ final class Agent: NSObject, NSApplicationDelegate {
         source.resume(); signals.append(source)
     }
 
-    @objc func toggle() {
+    @objc private func toggle() {
         guard recordingsWindow?.busy != true else { NSSound.beep(); return }
-        if session.state == .recording || session.state == .preparing { Task { await session.finish() }; return }
-        guard session.state == .idle || session.state == .error else { NSSound.beep(); return }
-        do {
-            if session.configuration.paste {
-                guard AXIsProcessTrusted() else { throw SottoError("Allow Accessibility access in System Settings to use auto-paste, or turn auto-paste off in Sotto Settings.") }
+        switch session.state {
+        case .preparing, .recording:
+            Task { await session.finish() }
+        case .stopping, .transcribing:
+            NSSound.beep()
+        case .idle, .error:
+            guard !session.configuration.paste || AXIsProcessTrusted() else {
+                reportError(SottoError("Allow Accessibility access in System Settings to use auto-paste, or turn auto-paste off in Sotto Settings."))
+                return
             }
             pasteTarget = NSWorkspace.shared.frontmostApplication
             Task { await session.begin() }
-        } catch { reportError(error) }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -135,7 +148,7 @@ final class Agent: NSObject, NSApplicationDelegate {
 
     @objc private func about() {
         NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Sotto",
-            .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"])
+            .applicationVersion: BuildInfo.displayVersion])
         NSApp.activate()
     }
 
@@ -144,8 +157,8 @@ final class Agent: NSObject, NSApplicationDelegate {
         catch { reportError(error) }
     }
 
-    @objc func cancel() { Task { await session.cancel() } }
-    @objc func openRecordings() {
+    @objc private func cancel() { Task { await session.cancel() } }
+    @objc private func openRecordings() {
         do {
             if recordingsWindow == nil {
                 recordingsWindow = try RecordingsWindow(session: session, onClose: { [weak self] in self?.recordingsWindow = nil })
@@ -154,7 +167,7 @@ final class Agent: NSObject, NSApplicationDelegate {
             recordingsWindow?.present()
         } catch { reportError(error) }
     }
-    @objc func editConfig() {
+    @objc private func editConfig() {
         let message = session.state == .error ? session.message : nil
         presentSettings(showStatus: message != nil, error: message)
     }
@@ -183,13 +196,8 @@ final class Agent: NSObject, NSApplicationDelegate {
             guard AXIsProcessTrusted() else { throw SottoError("Grant Sotto Accessibility access, then click Save again.") }
         }
         let replacement = try Session(configuration: config)
-        let shortcutChanged = config.hotkeyKeyCode != session.configuration.hotkeyKeyCode
-            || config.hotkeyModifiers != session.configuration.hotkeyModifiers
-        let newHotkey: Hotkey?
-        if shortcutChanged {
-            guard let action = hotkey?.action else { throw SottoError("Shortcut handler is unavailable. Restart Sotto.") }
-            newHotkey = try Hotkey(keyCode: config.hotkeyKeyCode, modifiers: config.hotkeyModifiers, action: action)
-        } else { newHotkey = nil }
+        let shortcutChanged = config.shortcut != session.configuration.shortcut
+        let newHotkey = shortcutChanged ? try registerShortcut(config) : nil
         do { try config.save(to: Paths.config) }
         catch { newHotkey?.stop(); throw error }
         if let newHotkey { hotkey?.stop(); hotkey = newHotkey }
@@ -207,12 +215,16 @@ final class Agent: NSObject, NSApplicationDelegate {
         session.onTranscript = { [weak self] text in try self?.deliver(text) }
     }
 
-    @objc func quit() {
+    @objc private func quit() {
         guard recordingsWindow?.busy != true else { recordingsWindow?.present(); NSSound.beep(); return }
         Task {
             await session.cancel()
-            // Wait for the encoder or a cancelled upload to finish saving the note.
-            while session.state == .stopping || session.state == .transcribing { try? await Task.sleep(for: .milliseconds(50)) }
+            // Filter before bridging to async so the initial .stopping value can't
+            // consume demand while the microphone encoder finishes closing.
+            if session.state == .stopping {
+                let finished = session.$state.first(where: { @Sendable state in state != .stopping })
+                for await _ in finished.values { break }
+            }
             do { try JSONFile.write(["state": "stopped", "message": "Agent exited"], to: Paths.status) }
             catch { AppLog.shared.record("Cannot save shutdown status: \(error.localizedDescription)", error: true) }
             AppLog.shared.record("Sotto stopped")
@@ -220,9 +232,10 @@ final class Agent: NSObject, NSApplicationDelegate {
         }
     }
 
-    func updateMenu(state: Session.State, hasTranscript: Bool) {
+    private func updateIndicators() {
+        let state = session.state
         switch state {
-        case .idle: statusLine.title = "Ready · " + Hotkey.displayName(session.configuration)
+        case .idle: statusLine.title = "Ready · " + session.configuration.shortcut.displayName
         case .preparing: statusLine.title = "Waiting for mic"
         case .recording: statusLine.title = "Recording"
         case .stopping: statusLine.title = "Stopping microphone…"
@@ -233,26 +246,19 @@ final class Agent: NSObject, NSApplicationDelegate {
         statusLine.isHidden = state == .idle
         statusLine.toolTip = session.microphoneName == nil ? session.message : statusLine.title
         let capturing = state == .recording || state == .preparing
-        recordingAction?.title = capturing ? "Stop Recording" : "Start Recording · " + Hotkey.displayName(session.configuration)
-        recordingAction?.isHidden = state == .stopping || state == .transcribing
-        cancelAction?.isHidden = !capturing && state != .stopping && state != .transcribing
-        copyAction?.isEnabled = hasTranscript
-    }
+        recordingAction.title = capturing ? "Stop Recording" : "Start Recording · " + session.configuration.shortcut.displayName
+        recordingAction.isHidden = state == .stopping || state == .transcribing
+        cancelAction.isHidden = !capturing && state != .stopping && state != .transcribing
+        copyAction.isEnabled = !session.lastTranscript.isEmpty
 
-    private func updateIndicators() {
-        updateMenu(state: session.state, hasTranscript: !session.lastTranscript.isEmpty)
-        if let item {
-            artwork?.apply(SottoStatusArtwork.State(rawValue: session.state.rawValue)!, to: item)
-            item.button?.imagePosition = .imageLeading
-            item.button?.setAccessibilityValue(statusLine.toolTip)
-            item.button?.toolTip = statusLine.toolTip
+        item.button?.setAccessibilityValue(statusLine.toolTip)
+        item.button?.toolTip = statusLine.toolTip
+        switch state {
+        case .preparing: item.button?.title = " WAIT"
+        case .recording: item.button?.title = " REC"
+        default: item.button?.title = ""
         }
-        switch session.state {
-        case .preparing: item?.button?.title = " WAIT"
-        case .recording: item?.button?.title = " REC"
-        default: item?.button?.title = ""
-        }
-        indicator.update(session.state, microphoneName: session.microphoneName)
+        indicator.update(state, microphoneName: session.microphoneName)
     }
 
     private func update() {

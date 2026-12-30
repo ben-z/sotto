@@ -3,6 +3,8 @@ import Foundation
 
 // Compiled with the production core sources; no microphone, key, or network.
 private final class UploadFixture: URLProtocol, @unchecked Sendable {
+    // The second echo crosses the 2,000-byte error detail limit.
+    private static let quotaError = "quota fixture-key".padding(toLength: 1993, withPad: "x", startingAt: 0) + "fixture-key"
     private static let lock = NSLock()
     nonisolated(unsafe) private static var requests = 0
     nonisolated(unsafe) private static var failingRequest: Int?
@@ -32,7 +34,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: request.url!, statusCode: failing ? 429 : 200,
             httpVersion: "HTTP/1.1", headerFields: ["x-request-id": "part-\(index)"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data((failing ? "quota fixture-key" : Self.payload(index)).utf8))
+        client?.urlProtocol(self, didLoad: Data((failing ? Self.quotaError : Self.payload(index)).utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() { }
@@ -41,11 +43,6 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
 @main struct LongRecordingTests {
     static func expect(_ condition: Bool, _ message: String) throws {
         guard condition else { throw SottoError(message) }
-    }
-
-    static func temporaryUploads() throws -> Set<String> {
-        Set(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
-            .filter { $0.hasPrefix("Sotto-chunks-") || ($0.hasPrefix("Sotto-") && $0.hasSuffix(".multipart")) })
     }
 
     static func writeAudio(to url: URL, seconds: Int) throws {
@@ -74,8 +71,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
         let compressed = try verifyChunking(source: source, directory: root)
         try verifyPauses(directory: root)
         try verifyContextPrompt()
-        try await verifyDirectImports(directory: root)
-        try await verifyUploads(source: source, compressed: compressed)
+        try await verifyUploads(source: source, compressed: compressed, directory: root)
         print("Long recording checks passed: frame continuity, byte limits, sequential uploads, metadata, quota failure, cancellation, and cleanup.")
     }
 
@@ -200,33 +196,41 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
         }
     }
 
-    static func verifyDirectImports(directory: URL) async throws {
-        let settings = URLSessionConfiguration.ephemeral
-        settings.protocolClasses = [UploadFixture.self]
-        let client = GroqClient(transcriptionEndpoint: URL(string: "https://sotto.invalid/transcriptions")!, uploadConfiguration: settings)
+    static func verifyDirectImports(directory: URL, client: GroqClient) async throws {
         for (ext, bytes) in [("ogg", 24_000_001), ("webm", 24_999_999)] {
             let file = directory.appendingPathComponent("opaque.\(ext)")
             FileManager.default.createFile(atPath: file.path, contents: nil)
             let handle = try FileHandle(forWritingTo: file)
             try handle.truncate(atOffset: UInt64(bytes)); try handle.close()
             UploadFixture.reset()
-            _ = try await client.transcribe(file: file, key: "fixture-key", model: "whisper-large-v3-turbo", language: nil, prompt: "")
+            _ = try await client.transcribe(file: file, key: "fixture-key", model: "whisper-large-v3-turbo",
+                                            language: nil, prompt: "", trimWhitespace: true)
             try expect(UploadFixture.count == 1, "Sub-25 MB import required local decoding")
         }
     }
 
-    static func verifyUploads(source: URL, compressed: URL) async throws {
+    static func verifyUploads(source: URL, compressed: URL, directory: URL) async throws {
         let originalSize = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        let uploadsBefore = try temporaryUploads()
+        let uploads = directory.appendingPathComponent("uploads")
+        try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: false)
         let settings = URLSessionConfiguration.ephemeral
         settings.protocolClasses = [UploadFixture.self]
-        let client = GroqClient(transcriptionEndpoint: URL(string: "https://sotto.invalid/transcriptions")!, uploadConfiguration: settings)
-        func transcribe(_ file: URL, trimWhitespace: Bool = true) async throws -> TranscriptionResult {
-            try await client.transcribe(file: file, key: "fixture-key", model: "whisper-large-v3-turbo",
-                                        language: "en", prompt: "", trimWhitespace: trimWhitespace)
+        let client = GroqClient(transcriptionEndpoint: URL(string: "https://sotto.invalid/transcriptions")!,
+                                uploadConfiguration: settings, temporaryDirectory: uploads)
+        func checkCleanup(after operation: String) throws {
+            let files = try FileManager.default.contentsOfDirectory(atPath: uploads.path)
+            try expect(files.isEmpty, "Temporary files leaked after \(operation): \(files)")
         }
+        func transcribe(_ file: URL, trimWhitespace: Bool) async throws -> TranscriptionResult {
+            let record = RecordingRecord(id: "fixture", model: "whisper-large-v3-turbo", language: "en",
+                                         prompt: "", contextTerms: [], audioFile: file.lastPathComponent)
+            return try await client.transcribe(file: file, key: "fixture-key", record: record, trimWhitespace: trimWhitespace)
+        }
+        try await verifyDirectImports(directory: directory, client: client)
+        try checkCleanup(after: "direct imports")
+
         UploadFixture.reset()
-        let result = try await transcribe(source)
+        let result = try await transcribe(source, trimWhitespace: true)
         try expect(UploadFixture.count == 2, "Expected two uploads")
         try expect(result.text == "Part 1.\n\nPart 2.", "Transcript order or trimming changed")
         let raw = try JSONSerialization.jsonObject(with: result.rawResponse) as! [String: Any]
@@ -235,7 +239,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
         try expect(responses[1]["duration_seconds"] as? Double == 183, "Missing final chunk")
         try expect(responses[0]["request_id"] as? String == "part-1", "Missing request IDs")
         try expect((responses[0]["response"] as? [String: Any])?["text"] as? String == " Part 1. ", "Raw response changed")
-        try expect(try temporaryUploads() == uploadsBefore, "Temporary uploads leaked on success")
+        try checkCleanup(after: "successful transcription")
 
         // Full responses are paragraphs, without word metadata or word guessing.
         for (first, second, expected) in [
@@ -247,7 +251,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
             let payloads: [[String: Any]] = [["text": first, "extra": ["unmodified": [1, 2, 3]]], ["text": second]]
             let encoded = try payloads.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
             UploadFixture.reset(payloads: encoded)
-            let joined = try await transcribe(source)
+            let joined = try await transcribe(source, trimWhitespace: true)
             try expect(UploadFixture.count == 2 && joined.text == expected, "Paragraph content changed")
             let envelope = try JSONSerialization.jsonObject(with: joined.rawResponse) as! [String: Any]
             try expect(envelope["text"] as? String == expected, "Saved transcript differs from returned text")
@@ -255,7 +259,7 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
             try expect((parts[0]["response"] as? NSDictionary) == (payloads[0] as NSDictionary), "Spooling changed raw fields")
             // Access after the temporary response file has been unlinked.
             try expect(String(decoding: joined.rawResponse, as: UTF8.self).contains(encoded[0]), "Spooling changed raw bytes")
-            try expect(try temporaryUploads() == uploadsBefore, "Response spool leaked")
+            try checkCleanup(after: "response spooling")
         }
         UploadFixture.reset()
         let untrimmed = try await transcribe(source, trimWhitespace: false)
@@ -268,37 +272,39 @@ private final class UploadFixture: URLProtocol, @unchecked Sendable {
 
         UploadFixture.reset(failingRequest: 2)
         do {
-            _ = try await transcribe(source)
+            _ = try await transcribe(source, trimWhitespace: true)
             throw SottoError("Partial transcript reported as complete")
         } catch {
             let message = error.localizedDescription
             try expect(message.contains("HTTP 429") && message.contains("part 2") && message.contains("Retrying starts from the beginning"), "Missing actionable quota error")
-            try expect(!message.contains("fixture-key"), "Credential leaked in error")
+            try expect(message.contains("[redacted]") && !message.contains("fixture"), "Credential leaked in error")
         }
         try expect(UploadFixture.count == 2, "Unexpected automatic retry")
-        try expect(try temporaryUploads() == uploadsBefore, "Temporary uploads leaked on failure")
+        try checkCleanup(after: "quota failure")
         try expect(try source.resourceValues(forKeys: [.fileSizeKey]).fileSize == originalSize, "Original audio changed")
 
         UploadFixture.reset()
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await transcribe(source)
+            return try await transcribe(source, trimWhitespace: true)
         }
         do { _ = try await task.value; throw SottoError("Cancellation ignored") }
         catch is CancellationError { }
         try expect(UploadFixture.count == 0, "Cancelled transcription uploaded audio")
-        try expect(try temporaryUploads() == uploadsBefore, "Temporary uploads leaked on cancellation")
+        try checkCleanup(after: "cancellation")
 
         UploadFixture.reset(blockedRequest: 2)
         let inFlight = Task {
-            try await transcribe(source)
+            try await transcribe(source, trimWhitespace: true)
         }
         let deadline = Date().addingTimeInterval(10)
         while UploadFixture.count < 2 && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let pending = try FileManager.default.contentsOfDirectory(atPath: uploads.path)
         inFlight.cancel()
         do { _ = try await inFlight.value; throw SottoError("In-flight cancellation ignored") }
         catch is CancellationError { }
         try expect(UploadFixture.count == 2, "Did not reach second upload before cancellation")
-        try expect(try temporaryUploads() == uploadsBefore, "Temporary uploads leaked during cancelled upload")
+        try expect(pending.count == 2, "Expected one chunk directory and one multipart body during upload")
+        try checkCleanup(after: "in-flight cancellation")
     }
 }

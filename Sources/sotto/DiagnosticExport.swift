@@ -3,8 +3,10 @@ import SottoCore
 
 /// An on-demand system query, streamed to disk rather than buffered in memory.
 enum DiagnosticExport {
-    static let arguments = ["show", "--last", "1d", "--style", "compact", "--predicate", "subsystem == \"dev.sotto.app\" AND process == \"sotto\""]
-    static let command = "/usr/bin/log show --last 1d --style compact --predicate 'subsystem == \"dev.sotto.app\" AND process == \"sotto\"'"
+    private static let executable = "/usr/bin/log"
+    private static let options = ["show", "--last", "1d", "--style", "compact", "--predicate"]
+    private static let predicate = #"subsystem == "dev.sotto.app" AND process == "sotto""#
+    static let command = "\(executable) \(options.joined(separator: " ")) '\(predicate)'"
 
     static func save(to destination: URL) async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -16,8 +18,8 @@ enum DiagnosticExport {
         defer { try? output.close() }
         try output.seekToEnd()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-        process.arguments = arguments
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = options + [predicate]
         process.standardOutput = output
         process.standardError = output
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

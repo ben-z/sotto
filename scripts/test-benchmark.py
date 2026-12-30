@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks of memory accounting and failure behavior; no Groq requests."""
+import argparse
 import importlib.util
 import os
 from pathlib import Path
@@ -11,9 +12,8 @@ import tempfile
 import json
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('benchmark', Path(__file__).with_name('benchmark-memory.py'))
-benchmark = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(benchmark)
+import benchmark_metrics as benchmark
+
 ci_spec = importlib.util.spec_from_file_location('ci_benchmark', Path(__file__).with_name('benchmark-ci.py'))
 ci = importlib.util.module_from_spec(ci_spec)
 ci_spec.loader.exec_module(ci)
@@ -80,9 +80,27 @@ class BenchmarkTests(unittest.TestCase):
         summary['idle_after']['footprint_median_mib'] = 10
         self.assertTrue(ci.check_budgets(summary, (limits['bundle_mib'] + 1) * benchmark.MIB, limits))
 
-    def test_missing_chunked_phase_is_failure(self):
-        with self.assertRaisesRegex(RuntimeError, 'chunked_upload'):
-            ci.memory.summarize([dict(row, phase='chunked_upload') for row in fixture()][:1], ('chunked_upload',))
+    def test_each_ci_cycle_needs_contiguous_samples_in_order(self):
+        pair = fixture()[:2]
+        samples = [dict(row, phase=phase, cycle=cycle, time=2 * index + offset)
+                   for index, (phase, cycle) in enumerate(ci.SCHEDULE)
+                   for offset, row in enumerate(pair)]
+        self.assertEqual(ci.summarize_workload(samples)['chunked_upload']['samples'], 6)
+        start = 2 * ci.SCHEDULE.index(('chunked_upload', 2))
+        with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+            ci.summarize_workload(samples[:start] + samples[start + 2:])
+        with self.assertRaisesRegex(RuntimeError, 'chunked_upload cycle 2'):
+            ci.summarize_workload(samples[:start] + samples[start + 1:])
+        with self.assertRaisesRegex(RuntimeError, 'out-of-order'):
+            ci.summarize_workload(samples[2:] + samples[:2])
+
+    def test_empty_bundle_is_rejected_before_compiling(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(ci, 'ROOT', Path(root)):
+            executable = Path(root) / '.build/ci/Sotto.app/Contents/MacOS/sotto'
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            with self.assertRaisesRegex(RuntimeError, 'bundle-size'):
+                ci.run(Path(root))
 
     def test_incomplete_workload_retains_failure_report(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True):
@@ -107,7 +125,7 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_invalid_numbers_fail(self):
         for value in ('0', '-1', 'nan', 'inf'):
-            with self.assertRaises(benchmark.argparse.ArgumentTypeError):
+            with self.assertRaises(argparse.ArgumentTypeError):
                 benchmark.positive(value)
 
     def test_native_sampler_reports_real_process_memory(self):

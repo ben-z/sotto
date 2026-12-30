@@ -2,7 +2,7 @@ import AppKit
 import SottoCore
 
 enum Paths {
-    static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sotto", isDirectory: true)
+    static let support = URL.applicationSupportDirectory.appendingPathComponent("Sotto", isDirectory: true)
     static let config = support.appendingPathComponent("config.json")
     static let status = support.appendingPathComponent("status.json")
 }
@@ -17,8 +17,7 @@ struct CLI {
             case "init":
                 guard args.count == 1 || args.count == 2 else { throw SottoError("Usage: sotto init [absolute-recordings-directory]") }
                 guard !FileManager.default.fileExists(atPath: Paths.config.path) else { throw SottoError("Configuration already exists: \(Paths.config.path)") }
-                let defaultPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Sotto").path
-                try Configuration(recordingsDirectory: args.count == 2 ? args[1] : defaultPath).save(to: Paths.config)
+                try Configuration(recordingsDirectory: args.count == 2 ? args[1] : Configuration.defaultRecordingsDirectory).save(to: Paths.config)
                 print(Paths.config.path)
             case "config":
                 guard args.count == 1 else { throw SottoError("Usage: sotto config (prints configuration path; edit JSON and restart)") }
@@ -56,30 +55,10 @@ struct CLI {
                 guard kill(pid, number) == 0 else { throw SottoError("Could not signal Sotto: \(String(cString: strerror(errno)))") }
             case "transcribe":
                 guard args.count == 2 else { throw SottoError("Usage: sotto transcribe /path/to/recording.m4a (saves a fresh attempt beside configured recordings)") }
-                let config = try Configuration.load(from: Paths.config)
-                let key = try GroqKeychain.read()
-                let archive = try Archive(directory: config.recordingsURL)
-                let input = URL(fileURLWithPath: NSString(string: args[1]).expandingTildeInPath)
-                guard Archive.supportedAudioExtensions.contains(input.pathExtension.lowercased()) else { throw SottoError("Unsupported audio extension.") }
-                var record = try archive.newRecord(model: config.model, language: config.language, prompt: "", contextTerms: [])
-                record.audioFile = "\(record.id).\(input.pathExtension.lowercased())"
-                do {
-                    try FileManager.default.copyItem(at: input, to: archive.audioURL(record))
-                    record.status = "transcribing"; record.audioBytes = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                    try archive.save(record)
-                    let result = try await GroqClient().transcribe(file: archive.audioURL(record), key: key, model: record.model, language: record.language, prompt: record.prompt, trimWhitespace: config.trimWhitespace)
-                    try archive.complete(&record, with: result)
-                    print(result.text)
-                    fputs("Saved \(record.id); \(result.milliseconds) ms\n", stderr)
-                } catch {
-                    record.status = "failed"; record.error = error.localizedDescription
-                    try archive.save(record)
-                    throw error
-                }
+                try await transcribe(args[1])
             case "run":
                 guard args.count <= 1 else { throw SottoError("Usage: sotto run") }
-                let defaultDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Sotto").path
-                let config = try Configuration.loadOrCreate(from: Paths.config, recordingsDirectory: defaultDirectory)
+                let config = try Configuration.loadOrCreate(from: Paths.config, recordingsDirectory: Configuration.defaultRecordingsDirectory)
                 let app = NSApplication.shared
                 app.setActivationPolicy(.accessory)
                 let agent = try Agent(configuration: config)
@@ -109,6 +88,26 @@ struct CLI {
             exit(1)
         }
     }
+
+    private static func transcribe(_ path: String) async throws {
+        let config = try Configuration.load(from: Paths.config)
+        let key = try GroqKeychain.read()
+        let archive = try Archive(directory: config.recordingsURL)
+        let input = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath)
+        var record = try archive.importAudio(at: input, model: config.model, language: config.language)
+        do {
+            let result = try await GroqClient().transcribe(file: archive.audioURL(record), key: key, record: record,
+                                                           trimWhitespace: config.trimWhitespace)
+            try archive.complete(&record, with: result)
+            print(result.text)
+            fputs("Saved \(record.id); \(result.milliseconds) ms\n", stderr)
+        } catch {
+            record.status = "failed"; record.error = error.localizedDescription
+            try archive.save(record)
+            throw error
+        }
+    }
+
     @MainActor static func showStartupError(_ error: Error) {
         AppLog.shared.record("Startup failed: \(error.localizedDescription)", error: true)
         let alert = NSAlert()

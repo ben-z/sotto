@@ -20,9 +20,14 @@ public struct AppRelease: Decodable, Sendable {
     public func updateURL(currentVersion: String) throws -> URL? {
         func components(_ value: String) throws -> [Int] {
             let parts = value.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }),
-                  parts.allSatisfy({ Int($0) != nil }) else { throw SottoError("Invalid release version: \(value)") }
-            return parts.map { Int($0)! }
+            let invalid = SottoError("Invalid release version: \(value)")
+            guard parts.count == 3 else { throw invalid }
+            return try parts.map { part in
+                guard part.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(part) else {
+                    throw invalid
+                }
+                return number
+            }
         }
         guard !draft, !prerelease else { return nil }
         guard tag_name.hasPrefix("v") else { throw SottoError("Release tag must start with v.") }

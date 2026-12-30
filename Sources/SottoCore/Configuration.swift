@@ -17,21 +17,31 @@ public struct Microphone: Codable, Equatable, Sendable {
 }
 
 public struct Configuration: Codable, Sendable, Equatable {
+    public static let defaultModel = "whisper-large-v3-turbo"
+    public static let supportedModels = [defaultModel, "whisper-large-v3"]
+    public static let defaultLanguage = "en"
+    public static let defaultAudioBitRate = 32000
+    public static let defaultTrimWhitespace = true
     public static let historyPageSize = 50
     public static let microphoneStartTimeout: Duration = .seconds(10)
     public static let defaultMaxRecordingSeconds: Double = 3 * 60 * 60
     public static let recordingSecondsRange: ClosedRange<Double> = 1...(24 * 60 * 60)
+
+    public static var defaultRecordingsDirectory: String {
+        URL.documentsDirectory.appendingPathComponent("Sotto").path
+    }
+
     public var recordingsDirectory: String
-    public var model = "whisper-large-v3-turbo"
-    public var language: String? = "en"
-    public var trimWhitespace = true
+    public var model = Self.defaultModel
+    public var language: String? = Self.defaultLanguage
+    public var trimWhitespace = Self.defaultTrimWhitespace
     public var automaticUpdateChecks = true
     public var paste = true
     public var hotkeyKeyCode: UInt32 = 1 // S
     public var hotkeyModifiers: UInt32 = 4352 // Control + Command (Carbon masks)
     public var hotkeyMode = "hold" // or toggle
     public var maxRecordingSeconds: Double = Self.defaultMaxRecordingSeconds
-    public var audioBitRate = 32000
+    public var audioBitRate = Self.defaultAudioBitRate
     public var microphone: Microphone?
 
     public init(recordingsDirectory: String) { self.recordingsDirectory = recordingsDirectory }
@@ -52,16 +62,18 @@ public struct Configuration: Codable, Sendable, Equatable {
         maxRecordingSeconds = try values.decodeIfPresent(Double.self, forKey: .maxRecordingSeconds) ?? Self.defaultMaxRecordingSeconds
         audioBitRate = try values.decode(Int.self, forKey: .audioBitRate)
         microphone = try values.decodeIfPresent(Microphone.self, forKey: .microphone)
-        automaticUpdateChecks = try values.decodeIfPresent(Bool.self, forKey: .automaticUpdateChecks) ?? true
-        trimWhitespace = try values.decodeIfPresent(Bool.self, forKey: .trimWhitespace) ?? true
+        if let enabled = try values.decodeIfPresent(Bool.self, forKey: .automaticUpdateChecks) {
+            automaticUpdateChecks = enabled
+        }
+        trimWhitespace = try values.decodeIfPresent(Bool.self, forKey: .trimWhitespace) ?? Self.defaultTrimWhitespace
     }
 
     public func validate() throws {
         guard recordingsDirectory.hasPrefix("/") || recordingsDirectory.hasPrefix("~/") else {
             throw SottoError("recordingsDirectory must be an absolute path or start with ~/.")
         }
-        guard ["whisper-large-v3-turbo", "whisper-large-v3"].contains(model) else {
-            throw SottoError("Unsupported model: \(model). Use whisper-large-v3-turbo or whisper-large-v3.")
+        guard Self.supportedModels.contains(model) else {
+            throw SottoError("Unsupported model: \(model). Use \(Self.supportedModels.joined(separator: " or ")).")
         }
         guard ["toggle", "hold"].contains(hotkeyMode), hotkeyModifiers != 0, hotkeyKeyCode <= 127 else {
             throw SottoError("Invalid hotkey configuration. Use toggle/hold, a key code in 0...127, and nonzero Carbon modifier flags.")

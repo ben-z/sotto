@@ -1,12 +1,13 @@
-import AppKit
+import Foundation
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-// Deterministic, offline artwork generation. Run from the kit root: swift source/build.swift
+// rebuild.py runs this script in a temporary output directory.
+let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let fm = FileManager.default
-let raw = try Data(contentsOf: root.appendingPathComponent("source/geometry.json"))
+let raw = try Data(contentsOf: source.appendingPathComponent("geometry.json"))
 let geometry = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
 let palette = geometry["palette"] as! [String: String]
 let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -43,10 +44,10 @@ func path(_ text: String) -> CGPath {
 }
 let primary = geometry["primary"] as! [String: String]
 let small = geometry["small"] as! [String: String]
-func bird(_ c: CGContext, x: CGFloat, y: CGFloat, scale: CGFloat, fill: CGColor, optical: Bool = false, part: String? = nil) {
+func bird(_ c: CGContext, x: CGFloat, y: CGFloat, scale: CGFloat, fill: CGColor, optical: Bool = false) {
     c.saveGState(); c.translateBy(x: x, y: y); c.scaleBy(x: scale, y: scale)
     c.setFillColor(fill)
-    for name in ["body", "wing"] where part == nil || name == part! {
+    for name in ["body", "wing"] {
         c.addPath(path((optical ? small : primary)[name]!)); c.fillPath()
     }
     c.restoreGState()
@@ -67,158 +68,81 @@ func png(_ image: CGImage, _ name: String) throws {
     try write(data as Data, name)
 }
 func svg(_ paths: [String: String], size: Int, fill: String, transform: String = "", background: String = "", part: String? = nil) -> Data {
-    let body = ["body", "wing"].filter { part == nil || $0 == part! }.map { "<path id=\"\($0)\" d=\"\(paths[$0]!)\"/>" }.joined()
+    let body = ["body", "wing"].filter { part == nil || $0 == part }.map { "<path id=\"\($0)\" d=\"\(paths[$0]!)\"/>" }.joined()
     return """
     <svg xmlns="http://www.w3.org/2000/svg" width="\(size)" height="\(size)" viewBox="0 0 \(size) \(size)"><title>Sotto right-facing paper songbird</title>\(background)<g fill="\(fill)" transform="\(transform)">\(body)</g></svg>
     """.data(using: .utf8)!
 }
-func pdf(_ name: String, w: CGFloat, h: CGFloat, draw: (CGContext) -> Void) throws {
-    let data = NSMutableData(); let consumer = CGDataConsumer(data: data)!
-    var box = CGRect(x: 0, y: 0, width: w, height: h)
-    let c = CGContext(consumer: consumer, mediaBox: &box, nil)!
-    c.beginPDFPage(nil); c.translateBy(x: 0, y: h); c.scaleBy(x: 1, y: -1)
-    draw(c); c.endPDFPage(); c.closePDF(); try write(data as Data, name)
-}
-let terracotta = color(palette["brand"]!), graphite = color(palette["graphite"]!)
-let black = color("#000000"), white = color("#FFFFFF")
+
+let design = "exports/design/icon"
 let markTransform = "translate(170 190) scale(2.15)"
 for (name, hex) in [("terracotta", palette["brand"]!), ("black", "#000000"), ("white", "#FFFFFF")] {
-    try write(svg(primary, size: 320, fill: hex), "masters/songbird-\(name).svg")
-    try pdf("masters/songbird-\(name).pdf", w: 320, h: 320) { bird($0, x: 0, y: 0, scale: 1, fill: color(hex)) }
-    try png(raster(1024, 1024) { bird($0, x: 0, y: 0, scale: 3.2, fill: color(hex)) }, "brand/songbird-\(name)-1024.png")
+    try write(svg(primary, size: 320, fill: hex), "\(design)/masters/songbird-\(name).svg")
 }
-try write(svg(small, size: 320, fill: "#000000"), "masters/songbird-optical-small.svg")
+try write(svg(small, size: 320, fill: "#000000"), "\(design)/masters/songbird-optical-small.svg")
 for part in ["body", "wing"] {
     let order = part == "body" ? "01" : "02"
-    try write(svg(primary, size: 1024, fill: palette["brand"]!, transform: markTransform, part: part), "composer-layers/\(order)-\(part).svg")
+    try write(svg(primary, size: 1024, fill: palette["brand"]!, transform: markTransform, part: part), "\(design)/composer-layers/\(order)-\(part).svg")
 }
-try write(svg(primary, size: 1024, fill: palette["brand"]!, transform: markTransform), "composer-layers/01-songbird-combined.svg")
-try write(Data(contentsOf: root.appendingPathComponent("source/composer.json")), "Sotto.icon/icon.json")
-try write(Data(contentsOf: root.appendingPathComponent("composer-layers/01-songbird-combined.svg")), "Sotto.icon/Assets/01-songbird-combined.svg")
+let combined = svg(primary, size: 1024, fill: palette["brand"]!, transform: markTransform)
+try write(combined, "\(design)/composer-layers/01-songbird-combined.svg")
+try write(Data(contentsOf: source.appendingPathComponent("composer.json")), "\(design)/Sotto.icon/icon.json")
+try write(combined, "\(design)/Sotto.icon/Assets/01-songbird-combined.svg")
 
 // Current-system sources are full bleed and unmasked; classic .icns has its own inset tile.
-func appIcon(_ n: Int, appearance: String = "default", classic: Bool = false) -> CGImage {
+func appIcon(_ n: Int, foreground: String, background: String, classic: Bool = false) -> CGImage {
     raster(n, n, opaque: !classic) { c in
         c.scaleBy(x: CGFloat(n)/1024, y: CGFloat(n)/1024)
-        let bg = appearance == "dark" ? color(palette["dark"]!) : appearance == "tinted" ? black : graphite
-        let fg = appearance == "tinted" ? white : terracotta
-        c.setFillColor(bg)
+        c.setFillColor(color(background))
         if classic {
             // Intentionally no baked shadow. 80.5% tile matches the quiet classic Dock footprint.
             c.addPath(CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerWidth: 184, cornerHeight: 184, transform: nil)); c.fillPath()
             c.translateBy(x: 100, y: 100); c.scaleBy(x: 824/1024, y: 824/1024)
         } else { c.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024)) }
-        bird(c, x: 170, y: 190, scale: 2.15, fill: fg, optical: n <= 64)
+        bird(c, x: 170, y: 190, scale: 2.15, fill: color(foreground), optical: n <= 64)
     }
 }
-for appearance in ["default", "dark", "tinted"] {
-    try png(appIcon(1024, appearance: appearance), "app/ios/Sotto-\(appearance)-1024.png")
-    let bg = appearance == "dark" ? palette["dark"]! : appearance == "tinted" ? "#000000" : palette["graphite"]!
-    let fg = appearance == "tinted" ? "#FFFFFF" : palette["brand"]!
-    try write(svg(primary, size: 1024, fill: fg, transform: markTransform, background: "<rect width=\"1024\" height=\"1024\" fill=\"\(bg)\"/>"), "masters/app-\(appearance)-unmasked.svg")
-}
 let info: [String: Any] = ["author": "xcode", "version": 1]
-try json(["info": info], "catalogs/iOS/Assets.xcassets/Contents.json")
+let catalog = "exports/iOS/Assets.xcassets"
+try json(["info": info], "\(catalog)/Contents.json")
 var iosImages: [[String: Any]] = []
-for appearance in ["default", "dark", "tinted"] {
+for (appearance, fg, bg) in [
+    ("default", palette["brand"]!, palette["graphite"]!),
+    ("dark", palette["brand"]!, palette["dark"]!),
+    ("tinted", "#FFFFFF", "#000000")
+] {
     let filename = "Sotto-\(appearance)-1024.png"
-    try write(Data(contentsOf: root.appendingPathComponent("app/ios/\(filename)")), "catalogs/iOS/Assets.xcassets/AppIcon.appiconset/\(filename)")
+    try png(appIcon(1024, foreground: fg, background: bg), "\(catalog)/AppIcon.appiconset/\(filename)")
+    let background = "<rect width=\"1024\" height=\"1024\" fill=\"\(bg)\"/>"
+    try write(svg(primary, size: 1024, fill: fg, transform: markTransform, background: background),
+              "\(design)/masters/app-\(appearance)-unmasked.svg")
     var item: [String: Any] = ["filename": filename, "idiom": "universal", "platform": "ios", "size": "1024x1024"]
     if appearance != "default" { item["appearances"] = [["appearance": "luminosity", "value": appearance]] }
     iosImages.append(item)
 }
-try json(["images": iosImages, "info": info], "catalogs/iOS/Assets.xcassets/AppIcon.appiconset/Contents.json")
-try json(["info": info], "catalogs/macOS/Assets.xcassets/Contents.json")
-var macImages: [[String: Any]] = []
+try json(["images": iosImages, "info": info], "\(catalog)/AppIcon.appiconset/Contents.json")
+
 for points in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let filename = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
-        let image = appIcon(points * scale, classic: true)
-        try png(image, "app/macos/Sotto.iconset/\(filename)")
-        try png(image, "catalogs/macOS/Assets.xcassets/AppIcon.appiconset/\(filename)")
-        macImages.append(["filename": filename, "idiom": "mac", "size": "\(points)x\(points)", "scale": "\(scale)x"])
+        let image = appIcon(points * scale, foreground: palette["brand"]!, background: palette["graphite"]!, classic: true)
+        try png(image, "Sotto.iconset/\(filename)")
     }
 }
-try json(["images": macImages, "info": info], "catalogs/macOS/Assets.xcassets/AppIcon.appiconset/Contents.json")
-try png(appIcon(1024, classic: true), "app/macos/Sotto-1024.png")
 
 // One centered 18×18 pt glyph. Recording feedback and state text live in the app.
-let states = ["Idle", "Recording", "Busy", "Error"]
 let glyphBounds = path(small["body"]!).boundingBoxOfPath.union(path(small["wing"]!).boundingBoxOfPath)
 let glyphScale: CGFloat = 0.055
 let glyphX = 9 - glyphBounds.midX * glyphScale
 let glyphY = 9 - glyphBounds.midY * glyphScale
-func status(_ c: CGContext, state _: String, fill: CGColor = CGColor(gray: 0, alpha: 1)) {
-    bird(c, x: glyphX, y: glyphY, scale: glyphScale, fill: fill, optical: true)
-}
 let glyphName = "SottoGlyphTemplate"
-var glyphImages: [[String: Any]] = []
-for scale in [1, 2, 3] {
-    let filename = "\(glyphName)\(scale == 1 ? "" : "@\(scale)x").png"
-    let im = raster(18 * scale, 18 * scale) { c in c.scaleBy(x: CGFloat(scale), y: CGFloat(scale)); status(c, state: "") }
-    try png(im, "status/png/\(filename)")
-    if scale <= 2 {
-        try png(im, "catalogs/macOS/Assets.xcassets/\(glyphName).imageset/\(filename)")
-        glyphImages.append(["filename": filename, "idiom": "mac", "scale": "\(scale)x"])
+for scale in [1, 2] {
+    let image = raster(18 * scale, 18 * scale) { c in
+        c.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+        bird(c, x: glyphX, y: glyphY, scale: glyphScale, fill: CGColor(gray: 0, alpha: 1), optical: true)
     }
+    try png(image, "exports/Resources/SottoStatus/\(glyphName)\(scale == 1 ? "" : "@2x").png")
 }
-try pdf("status/pdf/\(glyphName).pdf", w: 18, h: 18) { status($0, state: "") }
 let statusPaths = ["body", "wing"].map { "<path d=\"\(small[$0]!)\"/>" }.joined()
 let statusSVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 18 18\"><g fill=\"#000000\" transform=\"translate(\(glyphX) \(glyphY)) scale(\(glyphScale))\">\(statusPaths)</g></svg>"
-try write(statusSVG.data(using: .utf8)!, "status/svg/\(glyphName).svg")
-try json(["images": glyphImages, "info": info, "properties": ["template-rendering-intent": "template"]], "catalogs/macOS/Assets.xcassets/\(glyphName).imageset/Contents.json")
-
-// Visual contact sheet uses the actual raster exports, never AI-rendered approximations.
-func text(_ c: CGContext, _ s: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat = 16, hex: String = "#242426", bold: Bool = false) {
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
-    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular), .foregroundColor: NSColor(cgColor: color(hex))!]
-    (s as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: attrs)
-    NSGraphicsContext.restoreGraphicsState()
-}
-func image(_ c: CGContext, _ im: CGImage, _ rect: CGRect, nearest: Bool = false) {
-    c.saveGState(); c.interpolationQuality = nearest ? .none : .high
-    c.translateBy(x: rect.minX, y: rect.maxY); c.scaleBy(x: 1, y: -1)
-    c.draw(im, in: CGRect(origin: .zero, size: rect.size)); c.restoreGState()
-}
-func proof(_ c: CGContext) {
-    c.setFillColor(color("#F5F3EF")); c.fill(CGRect(x: 0, y: 0, width: 1440, height: 1260))
-    text(c, "Sotto", 64, 44, size: 42, bold: true)
-    text(c, "Paper songbird · Production artwork", 65, 98, size: 20)
-    image(c, appIcon(512, classic: true), CGRect(x: 44, y: 156, width: 380, height: 380))
-    text(c, "macOS · classic bundle icon", 76, 548, size: 17, bold: true)
-    for (i, appearance) in ["default", "dark", "tinted"].enumerated() {
-        let x = CGFloat(470 + i * 310)
-        c.saveGState(); c.addPath(CGPath(roundedRect: CGRect(x: x, y: 203, width: 250, height: 250), cornerWidth: 56, cornerHeight: 56, transform: nil)); c.clip()
-        image(c, appIcon(512, appearance: appearance), CGRect(x: x, y: 203, width: 250, height: 250)); c.restoreGState()
-        text(c, appearance.capitalized, x, 486, size: 18, bold: true)
-    }
-    text(c, "App sizes · native pixels (16 / 32 / 64 / 128)", 64, 613, size: 20, bold: true)
-    var x: CGFloat = 64
-    for n in [16, 32, 64, 128] {
-        image(c, appIcon(n, classic: true), CGRect(x: x, y: 670, width: CGFloat(n), height: CGFloat(n)), nearest: true)
-        text(c, "\(n)", x, 808, size: 13); x += CGFloat(n + 36)
-    }
-    text(c, "Menu bar · one centered glyph for every state", 674, 613, size: 20, bold: true)
-    for (row, dark) in [false, true].enumerated() {
-        let y = CGFloat(670 + row * 76)
-        c.setFillColor(color(dark ? "#242426" : "#FFFFFF")); c.fill(CGRect(x: 674, y: y, width: 686, height: 56))
-        for (i, state) in states.enumerated() {
-            let x = CGFloat(702 + i * 163)
-            let im = raster(18, 18) { status($0, state: state, fill: dark ? white : black) }
-            image(c, im, CGRect(x: x, y: y + 18, width: 18, height: 18), nearest: true)
-            text(c, state, x + 36, y + 18, size: 12, hex: dark ? "#FFFFFF" : "#242426")
-        }
-    }
-    text(c, "Small-size geometry · 8× pixel inspection", 64, 888, size: 20, bold: true)
-    for (i, state) in states.enumerated() {
-        let x = CGFloat(64 + i * 337)
-        let im = raster(18, 18) { status($0, state: state) }
-        image(c, im, CGRect(x: x, y: 946, width: 144, height: 144), nearest: true)
-        text(c, state, x, 1110, size: 17, bold: true)
-    }
-    text(c, "Right-facing · sRGB · vector masters · optical small-size variant · no runtime animation", 64, 1200, size: 16)
-}
-try png(raster(1440, 1260, opaque: true, draw: proof), "previews/contact-sheet.png")
-try pdf("previews/contact-sheet.pdf", w: 1440, h: 1260, draw: proof)
-print("Artwork generated in \(root.path)")
+try write(statusSVG.data(using: .utf8)!, "\(design)/status/svg/\(glyphName).svg")

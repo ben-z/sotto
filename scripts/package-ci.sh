@@ -16,7 +16,7 @@ mkdir -p "$out"
 name="Sotto-$version-macos-$arch.zip"
 ditto -c -k --keepParent "$app" "$out/$name"
 temporary=$(mktemp -d)
-trap 'rm -rf "$temporary"' EXIT
+trap 'rm -rf -- "${temporary:?}"' EXIT
 ditto -x -k "$out/$name" "$temporary"
 python3 scripts/check-bundle.py "$temporary/Sotto.app"
 (cd "$out" && shasum -a 256 "$name" > "$name.sha256")

@@ -13,7 +13,6 @@ The approved identity is the right-facing paper songbird in terracotta **#E9957D
 | `composer-layers/` | Aligned SVG layers, including the recommended combined silhouette |
 | `Sotto.icon/` | Native Icon Composer document for current Apple platforms |
 | `status/svg/` | Centered 18×18 pt status glyph |
-| `integration/SottoStatusArtwork.swift` | AppKit loading helper; keep the live helper in sync when changing artwork |
 | Root `Resources/Sotto.icns` | Classic macOS app icon |
 | Root `Resources/SottoStatus/` | Two shipping status PNGs, 1× and 2× |
 | Root `iOS/Assets.xcassets/` | Default, dark, and tinted 1024px app-icon sources |
@@ -29,7 +28,7 @@ python3 design/icon/source/rebuild.py
 python3 design/icon/source/rebuild.py --check
 ```
 
-Requires macOS, Swift with AppKit, and `iconutil`. Missing prerequisites fail the command. Temporary exports are generated outside the checkout and removed when the command ends. `--check` compares committed assets byte-for-byte and does not write the checkout. Pixel validation and Swift helper type-checking run before exports are copied or compared. These checks do not require Icon Composer or an iOS simulator.
+Requires macOS, Swift with AppKit, and `iconutil`. Temporary exports are generated outside the checkout and removed when the command ends. `--check` compares committed assets byte-for-byte and leaves the checkout untouched. Both commands validate the pixels in all ten ICNS inputs, both status images and the iOS catalog. The validator also loads the status images through the app's menu bar loader and checks both resolutions. These checks do not require Icon Composer or an iOS simulator.
 
 Edit `source/geometry.json` for shapes/colors and `source/composer.json` for native appearances. If you edit `Sotto.icon` in Icon Composer, copy its updated `icon.json` into `source/composer.json` before regenerating. Regeneration intentionally restores the source-defined native document. Include a before/after visual preview in the PR when changing artwork.
 
@@ -40,19 +39,11 @@ Edit `source/geometry.json` for shapes/colors and `source/composer.json` for nat
 - Classic macOS `.icns` includes all ten standard slots from 16px through 1024px, with an inset rounded tile and transparent exterior.
 - iOS inputs are full-bleed 1024×1024 sRGB PNGs without alpha channels. The tinted source is grayscale. The system applies masking.
 - The native `.icon` uses an unmasked background and combined foreground, with foreground translucency and extra shadows disabled. Native tint and clear appearances remain system-controlled.
-- All states use one centered, unbadged 18×18 pt bird. Its actual path bounds are centered in both axes; no space is reserved for badges. Existing REC text, the recording indicator, and textual menu/error feedback communicate state. Accessible descriptions still distinguish every session state.
-- Status PNGs are strictly black and transparent. The helper sets `isTemplate = true`, caches 1×/2× representations, and updates accessible descriptions without a timer. It throws if required assets are missing.
+- All states use one centered, unbadged 18×18 pt bird. The app updates the WAIT and REC text, recording indicator, menu and accessible description as the recording state changes.
+- Status PNGs use black and transparent pixels. The loader combines the 1× and 2× representations into one template image. Missing or incorrectly sized resources cause a startup error.
 
-## Integration status
+## App integration
 
-The macOS build uses the classic `.icns` route. When changing the status artwork, keep the live helper in `Sources/sotto/SottoStatusArtwork.swift` synchronized with the example here and copy the matching resources before signing. The iOS catalog still needs target integration.
-
-For the lightweight macOS route, copy `Resources/Sotto.icns` and `Resources/SottoStatus` into the built bundle's `Contents/Resources` before signing, add `CFBundleIconFile = Sotto.icns` to the generated plist, and use the included status helper in the state-change handler. Keep the existing REC text, recording indicator, and textual menu status. Remove obsolete state-badge resources from the built bundle when migrating to the compact glyph.
-
-For iOS, add `iOS/Assets.xcassets` to the target's resources and set `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`. Alternatively, add `Sotto.icon` and set the icon source to `Sotto`. Choose one icon-source route per target.
-
-Classic and native macOS assets compiled successfully with Xcode 26.2 during preparation. Native default/dark/tinted/clear renditions were visually reviewed. The status loader passed AppKit loading and missing-resource checks. The full kit's pixel checks passed.
-
-**iOS compilation is not verified:** both native and catalog checks failed on the preparation machine because Xcode had no available iOS simulator runtime, including when targeting `iphoneos`. The iOS files pass image-format checks. A compatible runtime and final target build are still required. Actual menu-bar interaction and assistive-technology behavior also need a check after integration.
+The macOS build copies the classic `.icns` and both template PNGs into the bundle before signing. The [AppKit loader](../../Sources/sotto/SottoStatusArtwork.swift) reads both sizes at startup. The [iOS project](../../iOS/Sotto.xcodeproj/project.pbxproj) uses the `AppIcon` set from the asset catalog. The Icon Composer document is an editable source, independent of the two app builds.
 
 References: [Apple app-icon guidance](https://developer.apple.com/design/human-interface-guidelines/app-icons), [Icon Composer](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer), [AppKit template images](https://developer.apple.com/documentation/appkit/nsimage/istemplate).

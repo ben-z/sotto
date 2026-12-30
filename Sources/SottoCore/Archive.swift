@@ -12,7 +12,9 @@ public struct RecordingRecord: Codable, Sendable, Identifiable {
         return generatedTitle ?? "Voice note"
     }
     static func suggestedTitle(from text: String) -> String? {
-        let heading = text.split(whereSeparator: { $0.isWhitespace }).prefix(9).joined(separator: " ")
+        let wordLimit = 9
+        let words = text.split(maxSplits: wordLimit, whereSeparator: \.isWhitespace)
+        let heading = words.prefix(wordLimit).joined(separator: " ")
         return heading.isEmpty ? nil : String(heading.prefix(80))
     }
     public var id: String
@@ -48,7 +50,22 @@ public struct RecordingLocation: Codable, Sendable {
 }
 
 public struct Archive: Sendable {
-    public static let supportedAudioExtensions: Set<String> = ["m4a", "wav", "mp3", "flac", "ogg", "webm", "mp4"]
+    static let audioContentTypes = [
+        "m4a": "audio/mp4", "mp4": "audio/mp4", "mp3": "audio/mpeg", "wav": "audio/wav",
+        "flac": "audio/flac", "ogg": "audio/ogg", "webm": "audio/webm"
+    ]
+    public static let supportedAudioExtensions = Set(audioContentTypes.keys)
+    static func audioByteCount(at url: URL) throws -> Int {
+        // Successive chunks reuse the same URL. Its cached size or type can describe the previous file.
+        var url = url
+        url.removeAllCachedResourceValues()
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let bytes = values.fileSize, bytes > 0 else {
+            throw SottoError("Audio must be nonempty and stored in a regular file. Check \(url.lastPathComponent).")
+        }
+        return bytes
+    }
+
     public let directory: URL
 
     public init(directory: URL) throws {
@@ -61,7 +78,7 @@ public struct Archive: Sendable {
     }
 
     func pendingRecord(model: String, language: String?, prompt: String, contextTerms: [String]) -> RecordingRecord {
-        let date = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let date = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
         let id = "\(date)-\(UUID().uuidString.lowercased())"
         return RecordingRecord(id: id, model: model, language: language, prompt: prompt, contextTerms: contextTerms, audioFile: "\(id).m4a")
     }
@@ -72,24 +89,32 @@ public struct Archive: Sendable {
         return record
     }
 
-    public func save(_ record: RecordingRecord) throws { try JSONFile.write(record, to: directory.appendingPathComponent("\(record.id).json")) }
+    func metadataURL(_ id: String) -> URL { directory.appendingPathComponent("\(id).json") }
+    func transcriptURL(_ record: RecordingRecord) -> URL { directory.appendingPathComponent("\(record.id).txt") }
+    func editedTextURL(_ record: RecordingRecord) -> URL { directory.appendingPathComponent("\(record.id).md") }
+    func responseURL(_ record: RecordingRecord) -> URL { directory.appendingPathComponent("\(record.id).response.json") }
     public func audioURL(_ record: RecordingRecord) -> URL { directory.appendingPathComponent(record.audioFile) }
 
+    public func save(_ record: RecordingRecord) throws {
+        try JSONFile.write(record, to: metadataURL(record.id))
+    }
+
     public func saveResult(_ result: TranscriptionResult, record: RecordingRecord) throws {
-        try result.rawResponse.write(to: directory.appendingPathComponent("\(record.id).response.json"), options: .atomic)
-        try result.text.write(to: directory.appendingPathComponent("\(record.id).txt"), atomically: true, encoding: .utf8)
+        try result.rawResponse.write(to: responseURL(record), options: .atomic)
+        try result.text.write(to: transcriptURL(record), atomically: true, encoding: .utf8)
     }
 
     /// Persist outputs before marking the attempt complete or delivering text.
     public func complete(_ record: inout RecordingRecord, with result: TranscriptionResult) throws {
         try saveResult(result, record: record)
-        record.status = "complete"
-        record.error = nil
-        record.transcribedModel = record.model
-        record.generatedTitle = RecordingRecord.suggestedTitle(from: result.text)
-        record.requestMilliseconds = result.milliseconds
-        record.requestID = result.requestID
-        try save(record)
+        var completed = record
+        completed.status = "complete"
+        completed.error = nil
+        completed.transcribedModel = record.model
+        completed.generatedTitle = RecordingRecord.suggestedTitle(from: result.text)
+        completed.requestMilliseconds = result.milliseconds
+        completed.requestID = result.requestID
+        try save(completed)
+        record = completed
     }
-
 }

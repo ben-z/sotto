@@ -1,18 +1,19 @@
 import AppKit
 import Carbon
-import SottoCore
 
 @MainActor
 final class ShortcutButton: NSButton {
-    var configuration: Configuration
+    var shortcut: Shortcut {
+        didSet { endRecording() }
+    }
     var changed: (() -> Void)?
     private(set) var recording = false
 
-    init(configuration: Configuration) {
-        self.configuration = configuration
+    init(shortcut: Shortcut) {
+        self.shortcut = shortcut
         super.init(frame: .zero)
         bezelStyle = .rounded
-        title = Hotkey.displayName(configuration)
+        title = shortcut.displayName
         toolTip = "Click and press a shortcut. Escape cancels."
         target = self
         action = #selector(beginRecording)
@@ -27,17 +28,13 @@ final class ShortcutButton: NSButton {
         title = "Press shortcut… (Esc cancels)"
     }
 
-    func capture(_ configuration: Configuration) {
-        self.configuration.hotkeyKeyCode = configuration.hotkeyKeyCode
-        self.configuration.hotkeyModifiers = configuration.hotkeyModifiers
+    private func endRecording() {
         recording = false
-        title = Hotkey.displayName(self.configuration)
-        changed?()
+        title = shortcut.displayName
     }
 
     override func resignFirstResponder() -> Bool {
-        recording = false
-        title = Hotkey.displayName(configuration)
+        endRecording()
         return super.resignFirstResponder()
     }
 
@@ -49,23 +46,15 @@ final class ShortcutButton: NSButton {
 
     override func keyDown(with event: NSEvent) {
         guard recording else { super.keyDown(with: event); return }
-        if event.keyCode == 53 {
-            recording = false
-            title = Hotkey.displayName(configuration)
+        if event.keyCode == kVK_Escape {
+            endRecording()
             return
         }
-        let flags = event.modifierFlags
-        guard !flags.intersection([.control, .option, .command]).isEmpty else {
+        guard let captured = Shortcut.capture(event) else {
             title = "Include Control, Option, or Command"
             return
         }
-        configuration.hotkeyKeyCode = UInt32(event.keyCode)
-        configuration.hotkeyModifiers = [
-            (NSEvent.ModifierFlags.control, UInt32(controlKey)),
-            (.option, UInt32(optionKey)), (.command, UInt32(cmdKey)), (.shift, UInt32(shiftKey))
-        ].reduce(0) { $0 | (flags.contains($1.0) ? $1.1 : 0) }
-        recording = false
-        title = Hotkey.displayName(configuration)
+        shortcut = captured
         changed?()
     }
 }

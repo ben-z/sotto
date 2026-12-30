@@ -2,15 +2,18 @@ import AppKit
 import ImageIO
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let fm = FileManager.default
 var checks = 0
+@MainActor
 func require(_ condition: @autoclosure () -> Bool, _ message: String) {
     guard condition() else { fatalError("ARTWORK VALIDATION FAILED: \(message)") }
     checks += 1
 }
-func load(_ relative: String) -> CGImage {
+@MainActor
+func load(_ relative: String, size: Int) -> CGImage {
     let url = root.appendingPathComponent(relative)
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let im = CGImageSourceCreateImageAtIndex(source, 0, nil) else { fatalError("Cannot decode \(relative)") }
+    require(im.width == size && im.height == size, "expected \(size)×\(size): \(relative)")
+    require(im.colorSpace?.name == CGColorSpace.sRGB, "not sRGB: \(relative)")
     return im
 }
 func pixels(_ im: CGImage) -> [UInt8] {
@@ -21,37 +24,44 @@ func pixels(_ im: CGImage) -> [UInt8] {
     }
     return data
 }
-var fileCount = 0
-for case let url as URL in fm.enumerator(at: root, includingPropertiesForKeys: nil)! where url.pathExtension == "png" && !url.path.contains("/validation/") {
-    let name = String(url.path.dropFirst(root.path.count + 1))
-    let im = load(name)
-    require(im.width > 0 && im.height > 0, "empty image \(name)")
-    if name.hasPrefix("previews/composer-") {
-        require(im.colorSpace?.name == CGColorSpace.displayP3 || im.colorSpace?.name == CGColorSpace.sRGB, "native Composer preview must retain a supported RGB profile: \(name)")
-    } else {
-        require(im.colorSpace?.name == CGColorSpace.sRGB, "not sRGB: \(name)")
-    }
-    fileCount += 1
-}
-for appearance in ["default", "dark", "tinted"] {
-    let im = load("app/ios/Sotto-\(appearance)-1024.png")
-    require(im.width == 1024 && im.height == 1024, "iOS dimensions")
+
+let catalog = "exports/iOS/Assets.xcassets/AppIcon.appiconset"
+let data = try Data(contentsOf: root.appendingPathComponent("\(catalog)/Contents.json"))
+let contents = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+let entries = contents["images"] as! [[String: Any]]
+let appearances = ["default", "dark", "tinted"]
+require(entries.count == appearances.count, "iOS catalog must contain all three appearances")
+for appearance in appearances {
+    let filename = "Sotto-\(appearance)-1024.png"
+    require(entries.contains { $0["filename"] as? String == filename }, "iOS catalog missing \(filename)")
+    let im = load("\(catalog)/\(filename)", size: 1024)
     require([CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(im.alphaInfo), "iOS PNG must omit alpha channel")
     let p = pixels(im)
     require(stride(from: 3, to: p.count, by: 4).allSatisfy { p[$0] == 255 }, "iOS opacity")
     if appearance == "tinted" {
-        var grayscale = true
-        for i in stride(from: 0, to: p.count, by: 4) { if p[i] != p[i+1] || p[i+1] != p[i+2] { grayscale = false } }
+        let grayscale = stride(from: 0, to: p.count, by: 4).allSatisfy { (i: Int) in
+            p[i] == p[i + 1] && p[i] == p[i + 2]
+        }
         require(grayscale, "tinted source must be grayscale")
     }
 }
-let mac = load("app/macos/Sotto-1024.png")
-let mp = pixels(mac)
-require(mp[3] == 0 && mp[(1024 * 512 + 512) * 4 + 3] == 255, "classic macOS transparent corners, opaque center")
-for scale in [1, 2, 3] {
-    let suffix = scale == 1 ? "" : "@\(scale)x"
-    let im = load("status/png/SottoGlyphTemplate\(suffix).png")
-    require(im.width == 18 * scale && im.height == 18 * scale, "compact status geometry")
+
+for points in [16, 32, 128, 256, 512] {
+    for scale in [1, 2] {
+        let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
+        let side = points * scale
+        let mac = load("Sotto.iconset/\(name)", size: side)
+        let p = pixels(mac)
+        require(p[3] == 0 && p[(side * (side / 2) + side / 2) * 4 + 3] == 255, "classic macOS transparent corners, opaque center: \(name)")
+    }
+}
+
+let glyph = try SottoStatusArtwork.load(from: root.appendingPathComponent("exports/Resources/SottoStatus"))
+require(glyph.isTemplate && glyph.size == NSSize(width: 18, height: 18), "AppKit status template")
+require(glyph.representations.map(\.pixelsWide).sorted() == [18, 36], "AppKit status scales")
+for scale in [1, 2] {
+    let suffix = scale == 1 ? "" : "@2x"
+    let im = load("exports/Resources/SottoStatus/SottoGlyphTemplate\(suffix).png", size: 18 * scale)
     let p = pixels(im)
     require(stride(from: 0, to: p.count, by: 4).allSatisfy { p[$0] == 0 && p[$0+1] == 0 && p[$0+2] == 0 }, "template RGB must be black")
     require(stride(from: 3, to: p.count, by: 4).contains { p[$0] == 255 }, "template must have solid foreground")
@@ -66,27 +76,8 @@ for scale in [1, 2, 3] {
     require(abs(xs.min()! - (im.width - 1 - xs.max()!)) <= 1, "glyph horizontal margins differ by more than one raster pixel")
     require(abs(ys.min()! - (im.height - 1 - ys.max()!)) <= 1, "glyph vertical margins differ by more than one raster pixel")
 }
-for platform in ["iOS", "macOS"] {
-    let catalog = root.appendingPathComponent("catalogs/\(platform)/Assets.xcassets")
-    for case let url as URL in fm.enumerator(at: catalog, includingPropertiesForKeys: nil)! where url.lastPathComponent == "Contents.json" {
-        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-        for item in object["images"] as? [[String: Any]] ?? [] {
-            let filename = item["filename"] as! String
-            require(fm.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent(filename).path), "missing catalog file \(filename)")
-            if platform == "macOS" {
-                let scale = Int((item["scale"] as! String).dropLast())!
-                let size = item["size"] as? String ?? "18x18"
-                let dimensions = size.split(separator: "x").map { Int($0)! * scale }
-                let im = load(String(url.deletingLastPathComponent().appendingPathComponent(filename).path.dropFirst(root.path.count + 1)))
-                require(im.width == dimensions[0] && im.height == dimensions[1], "catalog slot dimensions")
-            }
-        }
-    }
-}
-let icns = try Data(contentsOf: root.appendingPathComponent("app/macos/Sotto.icns"))
+
+let icns = try Data(contentsOf: root.appendingPathComponent("exports/Resources/Sotto.icns"))
 require(String(data: icns.prefix(4), encoding: .ascii) == "icns", "ICNS header")
 require(NSImage(data: icns) != nil, "AppKit ICNS decoding")
-let summary: [String: Any] = ["checks": checks, "pngFilesDecoded": fileCount, "result": "passed", "validated": ["sRGB profiles", "PNG decoding", "iOS dimensions and no alpha", "grayscale tint", "classic macOS alpha", "template black/clear pixels", "centered compact glyph and unclipped margins", "asset catalog references and sizes", "AppKit ICNS decoding"]]
-try fm.createDirectory(at: root.appendingPathComponent("validation"), withIntermediateDirectories: true)
-try JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]).write(to: root.appendingPathComponent("validation/pixel-checks.json"))
-print("PASS: \(checks) checks; \(fileCount) PNG files decoded")
+print("PASS: \(checks) artwork checks")

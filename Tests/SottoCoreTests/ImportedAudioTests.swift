@@ -109,3 +109,60 @@ private func importedAudioSnapshot(_ directory: URL) throws -> [String: Data] {
         #expect(try importedAudioSnapshot(directory) == original)
     }
 }
+
+@Test func importingALinkRetainsAnIndependentRecording() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let archive = try Archive(directory: root.appendingPathComponent("notes"))
+    defer { try! FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("original.WAV")
+    let link = root.appendingPathComponent("recording.wav")
+    let bytes = Data("Audio from a linked file".utf8)
+    try bytes.write(to: original)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+    let note = try archive.importAudio(at: link, model: "fixture", language: "fr")
+    try FileManager.default.removeItem(at: original)
+
+    #expect(try Data(contentsOf: archive.audioURL(note)) == bytes)
+    #expect(note.audioFile == "\(note.id).wav")
+    #expect(note.audioBytes == bytes.count)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let metadata = try decoder.decode(RecordingRecord.self, from: Data(contentsOf: archive.metadataURL(note.id)))
+    #expect(metadata.audioFile == note.audioFile)
+    #expect(metadata.status == "transcribing")
+    #expect(metadata.language == "fr")
+}
+
+@Test func invalidAudioImportsLeaveNoNotes() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let archive = try Archive(directory: root.appendingPathComponent("notes"))
+    defer { try! FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("folder.mp3")
+    let empty = root.appendingPathComponent("empty.wav")
+    let text = root.appendingPathComponent("note.txt")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    try Data().write(to: empty)
+    try Data("Unrelated data".utf8).write(to: text)
+    for invalid in [folder, empty, text] {
+        #expect(throws: SottoError.self) {
+            try archive.importAudio(at: invalid, model: "fixture", language: nil)
+        }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: archive.directory.path).isEmpty)
+}
+
+@Test func audioValidationRereadsAReusedFileURL() throws {
+    let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try! FileManager.default.removeItem(at: directory) }
+    let audio = directory.appendingPathComponent("chunk.wav")
+    let other = directory.appendingPathComponent("other.wav")
+    try Data([1, 2, 3]).write(to: audio)
+    _ = try audio.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    #expect(try Archive.audioByteCount(at: audio) == 3)
+    try Data([4]).write(to: audio)
+    #expect(try Archive.audioByteCount(at: audio) == 1)
+    try FileManager.default.moveItem(at: audio, to: other)
+    try FileManager.default.createSymbolicLink(at: audio, withDestinationURL: other)
+    #expect(throws: SottoError.self) { try Archive.audioByteCount(at: audio) }
+}

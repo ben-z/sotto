@@ -39,6 +39,47 @@ private func changeProcessorMetadata(_ scenario: String, note: RecordingRecord, 
     try JSONFile.write(current, to: metadata)
 }
 
+@MainActor @Test func recordingStopPreservesChangesBeforeHistoryRefresh() throws {
+    for failure: String? in [nil, "Encoder stopped"] {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try! FileManager.default.removeItem(at: directory) }
+        let library = try NoteLibrary(directory: directory)
+        let note = try library.create(model: "fixture", language: "en")
+        try Data([1, 2, 3]).write(to: library.archive.audioURL(note))
+        var fresh = note
+        fresh.title = "New title"
+        fresh.locationStatus = "Updated location"
+        try library.archive.save(fresh)
+        if let failure {
+            #expect(throws: SottoError.self) { try library.finishRecording(note, recordingError: failure) { 1 } }
+        } else {
+            try library.finishRecording(note, recordingError: nil) { 1 }
+        }
+        let saved = try #require(NoteLibrary(directory: directory).notes.first)
+        #expect(saved.status == (failure == nil ? "queued" : "interrupted"))
+        #expect(saved.title == fresh.title && saved.locationStatus == fresh.locationStatus)
+        #expect(library.notes.first?.title == fresh.title)
+    }
+}
+
+@MainActor @Test func recordingStopRejectsConflictingMetadataBeforeHistoryRefresh() throws {
+    for scenario in ["deleted", "invalid", "audio", "interrupted", "transcribing", "complete", "language"] {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try! FileManager.default.removeItem(at: directory) }
+        let library = try NoteLibrary(directory: directory)
+        let note = try library.create(model: "fixture", language: "en")
+        try Data([1, 2, 3]).write(to: library.archive.audioURL(note))
+        try changeProcessorMetadata(scenario, note: note, archive: library.archive)
+        let original = try processorSnapshot(directory)
+        var stopped = false
+        #expect(throws: SottoError.self) {
+            try library.finishRecording(note, recordingError: nil) { stopped = true; return 1 }
+        }
+        #expect(stopped && library.notes.first?.status == "interrupted")
+        #expect(try processorSnapshot(directory) == original, "Stopping rewrote \(scenario) metadata")
+    }
+}
+
 @MainActor @Test func processorMetadataRejectsChangedQueueBeforeReadingKeyOrUploading() async throws {
     for scenario in ["deleted", "invalid", "wrong-id", "wrong-audio", "audio", "recording", "transcribing", "complete", "model", "language", "prompt", "terms"] {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -13,7 +13,7 @@ struct MemoryWorkload {
         record.audioFile = record.id + ".wav"
         try FileManager.default.copyItem(at: directory.appendingPathComponent(name + ".wav"), to: archive.audioURL(record))
         let result = try await client.transcribe(file: archive.audioURL(record), key: "benchmark-fixture-key",
-            model: record.model, language: record.language, prompt: "")
+            record: record, trimWhitespace: true)
         let seconds = name == "chunked" ? 10800 : name == "long" ? 600 : 60
         let words = (0..<(seconds * 6)).map { "word\($0)" }
         let expected = name == "chunked"
@@ -31,7 +31,7 @@ struct MemoryWorkload {
         }
         let directory = URL(fileURLWithPath: args[1], isDirectory: true)
         let archive = try Archive(directory: directory.appendingPathComponent("archive"))
-        let client = GroqClient(transcriptionEndpoint: endpoint)
+        let client = GroqClient(transcriptionEndpoint: endpoint, uploadConfiguration: .ephemeral, temporaryDirectory: .temporaryDirectory)
         phase("warmup")
         for name in ["short", "long", "chunked"] {
             try await transcribe(name, directory: directory, archive: archive, client: client)

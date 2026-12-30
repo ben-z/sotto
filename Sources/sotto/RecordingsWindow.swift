@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import SwiftUI
 import SottoCore
 import SottoUI
@@ -36,12 +35,13 @@ final class RecordingsWindow: NSWindowController, NSWindowDelegate {
 }
 
 @MainActor
-final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
+final class RecordingsModel: ObservableObject {
     let library: NoteLibrary
     let session: Session
     @Published var selection = Set<String>()
     @Published var error: String?
-    @Published var playingID: String?
+    @Published private var playback: NotePlayback?
+    var playingID: String? { playback?.id }
     enum HistoryRequest { case refresh, older }
     @Published var loading = false
     @Published private(set) var historyProgress: NoteLoadProgress?
@@ -52,7 +52,6 @@ final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var editing = false {
         didSet { if !editing && needsRefresh { refresh() } }
     }
-    private var player: AVAudioPlayer?
     private var worker: Task<Void, Never>?
     private var needsRefresh = false
     init(library: NoteLibrary, session: Session) { self.library = library; self.session = session }
@@ -107,24 +106,15 @@ final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         do { try action(); error = nil }
         catch { self.error = error.localizedDescription; AppLog.shared.record(error.localizedDescription, error: true) }
     }
-    func stop() { player?.delegate = nil; player?.stop(); player = nil; playingID = nil }
+    func stop() { playback?.stop(); playback = nil }
     func play(_ note: RecordingRecord) {
         if playingID == note.id { stop(); return }
         perform {
             stop()
-            let value = try AVAudioPlayer(contentsOf: library.archive.audioURL(note))
-            value.delegate = self
-            guard value.play() else { throw SottoError("This recording could not be played.") }
-            player = value; playingID = note.id
-        }
-    }
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        // Retain the non-Sendable source across dispatch; the handler only compares its identity.
-        nonisolated(unsafe) let source = player
-        Task { @MainActor in
-            guard self.player === source else { return }
-            self.stop()
-            if !flag { self.error = "Playback stopped unexpectedly. The original audio is retained." }
+            playback = try NotePlayback(note, in: library.archive) { [weak self] message in
+                self?.stop()
+                if let message { self?.error = message }
+            }
         }
     }
     func transcribe(model: String, language: String?) throws {
@@ -136,8 +126,7 @@ final class RecordingsModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let ids = selection
         worker = Task {
             await library.process(ids: ids, key: { try GroqKeychain.read() }) { [session] url, key, note in
-                try await GroqClient().transcribe(file: url, key: key, model: note.model, language: note.language,
-                                                prompt: note.prompt, trimWhitespace: session.configuration.trimWhitespace)
+                try await GroqClient().transcribe(file: url, key: key, record: note, trimWhitespace: session.configuration.trimWhitespace)
             }
             error = library.issue
             if let error { AppLog.shared.record(error, error: true) }
@@ -165,6 +154,8 @@ private struct RecordingsView: View {
                         ProgressView(value: Double(loaded), total: Double(max(total, 1))) {
                             Text("Loaded \(loaded) of \(total) notes")
                         }
+                    } else if model.loading {
+                        ProgressView("Opening recordings…")
                     }
                     HistoryPagingFooter(viewport: geometry.frame(in: .global), loading: model.loading,
                                         canLoadMore: library.hasMoreHistory && model.historyFailure == nil && !model.working && !model.editing) { model.loadMore() }
