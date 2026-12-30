@@ -441,10 +441,16 @@ final class NotesUITests: XCTestCase {
         XCTAssertEqual(Set(noteIDs).count, 2)
         for id in noteIDs {
             app.buttons[id].tap()
-            XCTAssertTrue(app.buttons["recording-location"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["recording-location"].waitForExistence(timeout: 10), "Missing location for \(id)")
             app.navigationBars.buttons["Notes"].tap()
-            deleteNote(app.buttons[id], in: app)
         }
+        // Deleting from detail dismisses it asynchronously and can swallow the next tap.
+        app.buttons["Select"].tap()
+        for id in noteIDs { app.buttons[id].tap() }
+        XCTAssertTrue(app.staticTexts["2 selected"].exists)
+        app.buttons["Delete"].tap()
+        app.buttons["Delete permanently"].tap()
+        for id in noteIDs { XCTAssertFalse(app.buttons[id].exists) }
     }
 
     func testBatchDeletionAndCancel() {
