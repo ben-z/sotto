@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 public final class Session: ObservableObject {
-    public enum State: String { case idle, preparing, recording, stopping, transcribing, error }
+    public enum State: String, Sendable { case idle, preparing, recording, stopping, transcribing, error }
     @Published public private(set) var state: State = .idle
     @Published public private(set) var message = "Ready"
     @Published public private(set) var lastTranscript = ""
