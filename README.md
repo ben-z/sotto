@@ -32,9 +32,11 @@ Transcription failures retain the original audio and error. Retry explicitly fro
 
 ## iPhone and iPad
 
-[Download Sotto-unsigned.ipa](https://github.com/ben-z/sotto/releases/latest/download/Sotto-unsigned.ipa) for **iOS 17+**. Sign and install it with your sideloading tool, then add your Groq key in Settings. The IPA is unsigned and cannot be installed directly from Safari.
+[Download Sotto-unsigned.ipa](https://github.com/ben-z/sotto/releases/latest/download/Sotto-unsigned.ipa) for **iOS 17+**. [Sign both the app and keyboard](RELEASING.md#sign-the-ios-ipa), install Sotto, then add your Groq key in Settings. The IPA is unsigned and cannot be installed directly from Safari.
 
-Recordings stay in your chosen local folder. Edit titles and notes, retranscribe with a different model or language, and select several recordings to transcribe or delete. The **Record a voice note** shortcut works with the iPhone Action Button. See the [iOS guide](iOS/README.md) for setup, storage, and recording behavior.
+To [dictate in another app](iOS/README.md#keyboard-dictation), enable the Sotto keyboard and start a session in Sotto or Shortcuts. Choose Sotto with the globe key, tap **Record**, speak, then tap **Stop & Insert**. Sotto saves the audio in your notes and sends the clip to Groq.
+
+Recordings stay in your chosen folder. Edit titles and notes, retranscribe with a different model or language, and select several recordings to transcribe or delete. The **Record a voice note** shortcut works with the iPhone Action Button. See the [iOS guide](iOS/README.md) for setup, storage, and recording behavior.
 
 ## Record a thought
 

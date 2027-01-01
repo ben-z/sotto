@@ -22,7 +22,11 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Sotto can save where a recording was made in its local note metadata.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Sotto records voice notes you start, retains their audio, and sends it to Groq for transcription.</string>
+    <string>Sotto saves voice notes and sends audio to Groq for transcription. During keyboard sessions the microphone stays on. Sotto discards idle audio and saves only clips you start.</string>
+    <key>SottoGroqKeychainGroup</key>
+    <string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>SottoDictationGroup</key>
+    <string>$(AppIdentifierPrefix)$(SOTTO_DICTATION_GROUP)</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

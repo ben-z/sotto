@@ -66,6 +66,7 @@ xcodebuild "${build[@]}" "${longTestOptions[@]}" \
   -resultBundlePath "${result%.xcresult}-recording-limit.xcresult" \
   -only-testing:SottoUITests/NotesUITests/testRecordingLimitPersistsAndStopsAtCapturedDeadline test-without-building
 xcodebuild "${build[@]}" "${testOptions[@]}" \
+  -skip-testing:SottoUITests/KeyboardUITests \
   -skip-testing:SottoUITests/NotesUITests/testCorruptAudioDoesNotBlockPlaybackOrRecording \
   -skip-testing:SottoUITests/NotesUITests/testMicrophoneDenialStaysVisibleWithLongHistory \
   -skip-testing:SottoUITests/NotesUITests/testUnreadableNoteDoesNotBlockRecording \
@@ -74,3 +75,7 @@ xcodebuild "${build[@]}" "${testOptions[@]}" \
   -skip-testing:SottoUITests/NotesUITests/testRecordingLimitPersistsAndStopsAtCapturedDeadline \
   -skip-testing:SottoUITests/NotesUITests/testHistoryLoadsOnlyAsTheListScrolls \
   -resultBundlePath "$result" test-without-building
+# Enable the custom keyboard after the tests that type using the system keyboard.
+xcodebuild "${build[@]}" "${testOptions[@]}" \
+  -resultBundlePath "${result%.xcresult}-keyboard.xcresult" \
+  -only-testing:SottoUITests/KeyboardUITests test-without-building

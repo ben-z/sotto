@@ -37,7 +37,15 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var folder: NotesFolder?
     @Published private(set) var recording: RecordingRecord?
     @Published private(set) var preparing = false
-    var isRecordingOrPreparing: Bool { preparing || recording != nil }
+    @Published private(set) var keyboard: KeyboardSession?
+    var activeRecordingID: String? { recording?.id ?? keyboard?.note?.id }
+    var isRecordingOrPreparing: Bool { preparing || recording != nil || keyboard != nil }
+    var canStartKeyboard: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if KeyboardSession.usesFixture { return true }
+        #endif
+        return keyStored
+    }
     @Published var error: String?
     @Published private var playback: NotePlayback?
     var playingID: String? { playback?.id }
@@ -79,6 +87,9 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         refreshKey()
+        do { try DictationChannel().clear() }
+        catch { self.error = error.localizedDescription }
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceLocking), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(audioInterrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
         recorder.onUnexpectedStop = { [weak self] message in
             self?.finish(recordingError: message)
@@ -163,9 +174,9 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
                 }
                 do {
                     if request == .older {
-                        try await library.loadMoreHistory(activeRecordingID: recording?.id, pageSize: Configuration.historyPageSize, progress: report)
+                        try await library.loadMoreHistory(activeRecordingID: activeRecordingID, pageSize: Configuration.historyPageSize, progress: report)
                     } else {
-                        try await library.loadHistory(activeRecordingID: recording?.id, pageSize: Configuration.historyPageSize, progress: report)
+                        try await library.loadHistory(activeRecordingID: activeRecordingID, pageSize: Configuration.historyPageSize, progress: report)
                     }
                     failedHistoryRequest = nil
                     libraryState = .ready
@@ -188,9 +199,14 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
         return task
     }
 
+    @objc private func deviceLocking() {
+        keyboard?.end(error: nil)
+    }
+
     @objc private func audioInterrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+        keyboard?.end(error: "Keyboard dictation was interrupted.")
         stopPlayback()
         finish(recordingError: nil)
     }
@@ -203,7 +219,32 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
+    func startKeyboard() async throws {
+        guard !isRecordingOrPreparing, worker == nil else {
+            throw SottoError("Finish the current recording or transcription before starting keyboard dictation.")
+        }
+        preparing = true
+        defer { preparing = false }
+        error = nil
+        await openLibraryIfNeeded()
+        guard let library else { throw SottoError("Open the notes folder in Sotto first.") }
+        guard canStartKeyboard else { throw SottoError("Add a Groq API key in Sotto Settings first.") }
+        guard await Recorder.requestPermission() else {
+            throw SottoError("Allow microphone access in Settings → Sotto to use keyboard dictation.")
+        }
+        try Task.checkCancellation()
+        guard worker == nil, library.transcribingID == nil, canStartKeyboard else {
+            throw SottoError("Check your Groq key and finish the current transcription before starting a session.")
+        }
+        stopPlayback()
+        keyboard = try KeyboardSession(library: library, model: model, language: language, limit: maxRecordingSeconds) { [weak self] error in
+            self?.keyboard = nil
+            self?.error = error
+        }
+    }
+
     func toggleRecording() async {
+        guard keyboard == nil else { error = "End keyboard dictation before recording a voice note."; return }
         if recording != nil { finish(recordingError: nil); return }
         guard !preparing else { return }
         preparing = true; error = nil
@@ -304,11 +345,15 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func deleteKey() throws {
-        try GroqKeychain.delete(); refreshKey(); cancelTranscription()
+        try GroqKeychain.delete()
+        keyboard?.end(error: nil)
+        refreshKey()
+        cancelTranscription()
     }
 
     func transcribe(_ ids: Set<String>, model: String, language: String?) throws {
-        guard worker == nil else { throw SottoError("Wait for the current transcription to finish.") }
+        guard keyboard == nil else { throw SottoError("End keyboard dictation before transcribing other notes.") }
+        guard worker == nil, library?.transcribingID == nil else { throw SottoError("Wait for the current transcription to finish.") }
         guard keyStored, let library else { throw SottoError("Add a Groq API key in Settings first.") }
         try library.transcribe(ids, model: model, language: language)
         process(ids)
@@ -317,11 +362,12 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
     func delete(_ ids: Set<String>) throws {
         if let playingID, ids.contains(playingID) { stopPlayback() }
         try library?.delete(ids)
+        keyboard?.notesDeleted(ids)
     }
 
     func recover(_ id: String) throws {
         guard let library else { throw SottoError("The notes library is not ready.") }
-        try library.recover(id, activeRecordingID: recording?.id)
+        try library.recover(id, activeRecordingID: activeRecordingID)
     }
 
     private func captureLocation(for note: RecordingRecord) {
@@ -337,7 +383,7 @@ final class NotesStore: NSObject, ObservableObject, CLLocationManagerDelegate {
         request.manager.delegate = nil
         locationMessage = message
         guard let library else { return }
-        do { try library.updateLocation(location, message: message, for: request.noteID, activeRecordingID: recording?.id) }
+        do { try library.updateLocation(location, message: message, for: request.noteID, activeRecordingID: activeRecordingID) }
         catch { self.error = "Cannot save location: \(error.localizedDescription)" }
     }
 

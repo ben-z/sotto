@@ -81,6 +81,20 @@ struct RecordVoiceNote: AppIntent {
     }
 }
 
+struct StartKeyboardDictation: AppIntent {
+    static let title: LocalizedStringResource = "Start keyboard dictation"
+    static let description = IntentDescription("Open Sotto and keep the microphone ready while you dictate from the Sotto keyboard.")
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        do { try await NotesStore.shared.startKeyboard() }
+        catch {
+            NotesStore.shared.error = error.localizedDescription
+            throw RecordingIntentError(message: error.localizedDescription)
+        }
+        return .result()
+    }
+}
+
 private struct RecordingIntentError: Error, CustomLocalizedStringResourceConvertible {
     let message: String
     var localizedStringResource: LocalizedStringResource { "\(message)" }
@@ -89,5 +103,6 @@ private struct RecordingIntentError: Error, CustomLocalizedStringResourceConvert
 struct SottoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: RecordVoiceNote(), phrases: ["Record a note in \(.applicationName)"], shortTitle: "Record a voice note", systemImageName: "mic")
+        AppShortcut(intent: StartKeyboardDictation(), phrases: ["Start keyboard dictation in \(.applicationName)"], shortTitle: "Start keyboard dictation", systemImageName: "keyboard")
     }
 }

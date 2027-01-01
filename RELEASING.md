@@ -16,7 +16,7 @@ The **published release** event runs tests and resource checks on Apple Silicon 
 - `Sotto-<version>-macOS-universal.zip` and its matching `.zip.sha256` file.
 - `Sotto-unsigned.ipa` and `Sotto-unsigned.ipa.sha256`.
 
-The IPA targets physical iPhones and iPads. CI verifies its version, platform, architecture, archive integrity, and checksum. It requires signing and provisioning through a sideloading tool before installation.
+The IPA includes Sotto and its keyboard. CI checks both bundles’ versions, platform, architecture and dictation settings, then verifies archive integrity and the checksum. [Sign both bundles](#sign-the-ios-ipa) before installing on an iPhone or iPad.
 
 Assets appear after the workflow succeeds. A bare tag push does not publish a release or start attachment; publishing a draft does. Downloads from public release assets do not require a GitHub account.
 
@@ -35,6 +35,24 @@ gh workflow run release.yml -f tag=v0.1.5
 ```
 
 Both testing and packaging check out the requested tag. Existing assets are never overwritten; a failed upload must be investigated before retrying.
+
+## Sign the iOS IPA
+
+Use a signing tool that supports embedded extensions, custom entitlements and editing both Info.plists. [Building from source in Xcode](iOS/README.md#build-and-test) applies these settings automatically.
+
+1. Verify the download with `shasum -a 256 -c Sotto-unsigned.ipa.sha256` and unpack the IPA.
+2. Provision the app and keyboard with the same Apple development team. Embed each bundle’s own profile as `embedded.mobileprovision`. Both profiles must allow the dictation Keychain group.
+3. Set each bundle’s `keychain-access-groups` entitlement in the order below. Replace `PREFIX` with the common App ID prefix from the profiles’ `ApplicationIdentifierPrefix` arrays. If your signer changes the app’s bundle ID, replace `dev.sotto.notes` throughout and keep the keyboard’s `.keyboard` suffix.
+
+   | Bundle under `Payload/` | First group (private) | Second group (shared) |
+   | --- | --- | --- |
+   | `Sotto.app` | `PREFIX.dev.sotto.notes` | `PREFIX.dev.sotto.notes.dictation` |
+   | `Sotto.app/PlugIns/SottoKeyboard.appex` | `PREFIX.dev.sotto.notes.keyboard` | `PREFIX.dev.sotto.notes.dictation` |
+
+4. In **both** bundles’ `Info.plist` files, set `SottoDictationGroup` to the full second group, including the prefix. In the app’s `Info.plist`, set `SottoGroqKeychainGroup` to the app’s first group. Both values in the unsigned IPA omit the prefix.
+5. Sign the keyboard first and the app last. Inspect each signature’s groups with `codesign -d --entitlements - --xml <bundle>`. Run `codesign --verify --deep --strict Payload/Sotto.app`, then repackage `Payload/` as an IPA and install it.
+
+The [first group is the default](https://developer.apple.com/documentation/xcode/configuring-keychain-sharing#Specify-the-default-keychain-group) for new Keychain items. Sotto saves the Groq key in its private group. Grant the keyboard access only to its own group and the dictation group.
 
 ## Optional Developer ID signing and notarization
 
