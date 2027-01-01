@@ -9,6 +9,7 @@ let package = Package(
         .target(name: "SottoCore"),
         .target(name: "SottoUI", dependencies: ["SottoCore"]),
         .executableTarget(name: "sotto", dependencies: ["SottoCore", "SottoUI"]),
-        .testTarget(name: "SottoCoreTests", dependencies: ["SottoCore"])
+        .target(name: "KeyboardShared", path: "iOS/KeyboardShared"),
+        .testTarget(name: "SottoCoreTests", dependencies: ["SottoCore", "KeyboardShared"])
     ]
 )

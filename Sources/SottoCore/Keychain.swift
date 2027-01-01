@@ -27,7 +27,17 @@ public enum GroqKeychain {
     private static let service = "Sotto.Groq"
     private static let account = "api-key"
     private static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        var request: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                     kSecAttrService as String: service, kSecAttrAccount as String: account]
+        #if os(iOS)
+        // An unscoped search or update also matches items in the keyboard group.
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "SottoGroqKeychainGroup") as? String,
+              !group.isEmpty, group != Bundle.main.object(forInfoDictionaryKey: "SottoDictationGroup") as? String else {
+            preconditionFailure("Sotto requires a private Keychain group for the Groq key.")
+        }
+        request[kSecAttrAccessGroup as String] = group
+        #endif
+        return request
     }
 
     public static func read() throws -> String {

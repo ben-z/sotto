@@ -72,6 +72,7 @@ struct NotesView: View {
     @ObservedObject var store: NotesStore
     @ObservedObject var library: NoteLibrary
     @State private var settings = false
+    @State private var keyboardSetup = false
     @State private var editMode = EditMode.inactive
     @State private var selection = Set<String>()
     @State private var deleting = Set<String>()
@@ -95,14 +96,14 @@ struct NotesView: View {
                         NavigationLink {
                             NoteView(store: store, library: library, id: note.id)
                         } label: {
-                            RecordingSummary(note: note, isActive: note.id == store.recording?.id || note.id == library.transcribingID)
+                            RecordingSummary(note: note, isActive: note.id == store.activeRecordingID || note.id == library.transcribingID)
                         }
                         .accessibilityIdentifier("note-\(note.id)")
                         .tag(note.id)
                         .contextMenu {
                             Button("Rename", systemImage: "pencil") {
                                 renaming = note; draftTitle = note.title ?? note.generatedTitle ?? ""; renameShown = true
-                            }.disabled(note.hasUnfinishedOperation && note.id != store.recording?.id && note.id != library.transcribingID)
+                            }.disabled(note.hasUnfinishedOperation && note.id != store.activeRecordingID && note.id != library.transcribingID)
                             Button("Transcribe…", systemImage: "waveform") {
                                 transcription = TranscriptionSelection(ids: [note.id])
                             }.disabled(note.hasUnfinishedOperation)
@@ -132,6 +133,10 @@ struct NotesView: View {
                         editMode = editMode.isEditing ? .inactive : .active; selection.removeAll()
                     }.disabled(!editMode.isEditing && (library.notes.isEmpty || store.isRecordingOrPreparing))
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Keyboard dictation", systemImage: "keyboard") { keyboardSetup = true }
+                        .disabled(store.recording != nil || editMode.isEditing)
+                }
                 ToolbarItem(placement: .topBarTrailing) { Button("Settings", systemImage: "gearshape") { settings = true } }
             }
             .safeAreaInset(edge: .bottom) {
@@ -147,6 +152,8 @@ struct NotesView: View {
                             Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(selection) }
                         }.disabled(selection.isEmpty || selectionBusy)
                         if selectionBusy { Text("Wait for active recordings and transcriptions to finish. Open an unfinished note to recover it.").font(.caption) }
+                    } else if let keyboard = store.keyboard {
+                        KeyboardStatus(session: keyboard)
                     } else {
                         if store.preparing { ProgressView("Preparing microphone") }
                         if let note = store.recording {
@@ -165,6 +172,10 @@ struct NotesView: View {
                 if id != nil { editMode = .inactive; selection.removeAll() }
             }
             .onChange(of: library.notes.map(\.id)) { _, ids in selection.formIntersection(ids) }
+            .onChange(of: store.keyboard != nil) { _, active in
+                if active { editMode = .inactive; selection.removeAll() }
+            }
+            .sheet(isPresented: $keyboardSetup) { KeyboardSetup(store: store) }
             .sheet(isPresented: $settings) { SettingsView(store: store) }
             .sheet(item: $transcription) { TranscribeSheet(store: store, ids: $0.ids) }
             .alert("Rename note", isPresented: $renameShown) {
@@ -172,7 +183,7 @@ struct NotesView: View {
                 Button("Cancel", role: .cancel) { }
                 Button("Save") {
                     if let renaming {
-                        do { try library.rename(renaming, to: draftTitle, activeRecordingID: store.recording?.id) } catch { store.error = error.localizedDescription }
+                        do { try library.rename(renaming, to: draftTitle, activeRecordingID: store.activeRecordingID) } catch { store.error = error.localizedDescription }
                     }
                 }
             }
@@ -203,7 +214,7 @@ struct NoteView: View {
     @State private var draftTitle = ""
     @State private var error: String?
     private var note: RecordingRecord? { library.notes.first { $0.id == id } }
-    private var isActive: Bool { id == store.recording?.id || id == library.transcribingID }
+    private var isActive: Bool { id == store.activeRecordingID || id == library.transcribingID }
     var body: some View {
         if let note {
             List {
@@ -252,7 +263,7 @@ struct NoteView: View {
             .alert("Rename note", isPresented: $renaming) {
                 TextField("Title", text: $draftTitle)
                 Button("Cancel", role: .cancel) { }
-                Button("Save") { do { try library.rename(note, to: draftTitle, activeRecordingID: store.recording?.id) } catch { self.error = error.localizedDescription } }
+                Button("Save") { do { try library.rename(note, to: draftTitle, activeRecordingID: store.activeRecordingID) } catch { self.error = error.localizedDescription } }
             }
             .alert("Delete this note?", isPresented: $deleting) {
                 Button("Cancel", role: .cancel) { }

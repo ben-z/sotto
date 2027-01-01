@@ -6,6 +6,13 @@ public struct TranscriptionResult: Sendable {
     public let milliseconds: Int
     public let requestID: String?
 
+    public init(text: String, rawResponse: Data, milliseconds: Int, requestID: String?) {
+        self.text = text
+        self.rawResponse = rawResponse
+        self.milliseconds = milliseconds
+        self.requestID = requestID
+    }
+
     func trimmingWhitespace(_ enabled: Bool) -> Self {
         Self(text: enabled ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text,
              rawResponse: rawResponse, milliseconds: milliseconds, requestID: requestID)
