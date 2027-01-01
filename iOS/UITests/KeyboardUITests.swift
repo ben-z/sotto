@@ -69,8 +69,8 @@ final class KeyboardUITests: XCTestCase {
         contacts.buttons["Add"].firstMatch.tap()
         let first = contacts.textFields["First name"]
         XCTAssertTrue(first.waitForExistence(timeout: 6))
-        first.tap()
         let primary = contacts.buttons["keyboard-primary"]
+        if !primary.exists && !contacts.keyboards.firstMatch.exists { first.tap() }
         if !primary.exists {
             contacts.buttons["Next keyboard"].firstMatch.press(forDuration: 1)
             contacts.tables["InputSwitcherTable"].staticTexts["Sotto"].tap()
@@ -115,8 +115,8 @@ final class KeyboardUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--keyboard-fixture"]
         app.launch()
-        let saved = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "Audio saved"))
-        let before = saved.count
+        let notes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'note-'"))
+        let before = Set(notes.allElementsBoundByIndex.map(\.identifier))
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         shortcuts.launch()
         shortcuts.tabBars.buttons["Shortcuts"].tap()
@@ -139,7 +139,11 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(contacts.buttons["keyboard-primary"].label, "Stop & Insert")
         app.activate()
         XCTAssertTrue(app.staticTexts["Keyboard ready"].waitForExistence(timeout: 8))
-        XCTAssertEqual(saved.count, before + 1)
+        // The session controls can push older rows out of the visible list.
+        let newest = notes.firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 5))
+        XCTAssertFalse(before.contains(newest.identifier))
+        XCTAssertTrue(newest.label.hasSuffix("Audio saved"), newest.label)
         app.buttons["End session"].tap()
         XCTAssertTrue(app.buttons["record-note"].waitForExistence(timeout: 5))
         contacts.terminate()
