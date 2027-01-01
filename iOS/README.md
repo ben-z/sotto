@@ -16,7 +16,9 @@ Language selection in Settings and the transcription sheet includes the full [Wh
 
 [Custom keyboards cannot use the microphone directly](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/CustomKeyboard.html). Sotto keeps the microphone active in the background and discards audio between clips. The session ends after five idle minutes. Each clip is capped at five minutes or your shorter recording limit. The session uses the model, language and limit selected when you start it. Secure fields, phone pads and apps that block custom keyboards use the system keyboard.
 
-Every clip goes into your selected notes folder. **Save Only**, leaving the keyboard while recording, or reaching the limit saves audio without sending it to Groq. A lost keyboard connection ends recording within five seconds. If transcription fails, open the saved note to retry. Keyboard recordings omit location.
+Sotto saves clips in your selected notes folder without location data. If you tap **Save Only**, leave the keyboard while recording or reach the recording limit, Sotto saves the audio without sending it to Groq. If the keyboard disconnects, Sotto stops recording within five seconds. If transcription fails, open the saved note to retry.
+
+Tap **Save Only** or **End** before quitting Sotto. If the app stops while it’s writing audio, the unfinished clip may be unplayable.
 
 The keyboard inserts text through iOS’s text input API. It doesn’t read the text in your field, use the clipboard or contact Groq. The app keeps your Groq key private. The app and extension share one device-only Keychain item for the current session. Inserting or dismissing the result removes the transcript from that item. Ending a session clears the item. After a force quit, Sotto clears it on the next launch.
 
