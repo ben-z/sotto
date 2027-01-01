@@ -79,7 +79,7 @@ final class KeyboardSession: ObservableObject {
         } catch { end(error: error.localizedDescription) }
     }
 
-    private func audioChanged(_ event: KeyboardAudio.Event) {
+    private func audioChanged(_ event: KeyboardAudioInput.Event) {
         guard !ended else { return }
         switch event {
         case .ready:
