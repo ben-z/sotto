@@ -52,7 +52,8 @@ final class KeyboardAudio {
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: format.sampleRate,
             AVNumberOfChannelsKey: format.channelCount,
-            AVEncoderBitRateKey: Configuration.defaultAudioBitRate
+            // AAC takes a total rate. Stereo inputs need the voice recording rate for each channel.
+            AVEncoderBitRateKey: Configuration.defaultAudioBitRate * Int(format.channelCount)
         ], commonFormat: format.commonFormat, interleaved: format.isInterleaved)
         try input.begin(id: id, file: file)
     }
