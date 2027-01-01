@@ -38,7 +38,7 @@ final class KeyboardUITests: XCTestCase {
         let keyboard = settings.tables.staticTexts["Keyboard"].firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         keyboard.tap()
-        let list = settings.tables.staticTexts["KEYBOARDS"].firstMatch
+        let list = settings.descendants(matching: .any)["KEYBOARDS"].firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         list.tap()
         let addNew = settings.cells["AddNewKeyboard"]
@@ -56,7 +56,7 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertTrue(access.waitForExistence(timeout: 5))
         let expected = fullAccess ? "1" : "0"
         if access.value as? String != expected {
-            access.tap()
+            access.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             if fullAccess { settings.alerts.buttons["Allow"].tap() }
             XCTAssertEqual(access.value as? String, expected)
         }
@@ -72,6 +72,9 @@ final class KeyboardUITests: XCTestCase {
         let primary = contacts.buttons["keyboard-primary"]
         if !primary.exists && !contacts.keyboards.firstMatch.exists { first.tap() }
         if !primary.exists {
+            // A new simulator can show the QuickPath tutorial over the keyboard.
+            let tutorial = contacts.buttons["Continue"]
+            if tutorial.exists { tutorial.tap() }
             contacts.buttons["Next keyboard"].firstMatch.press(forDuration: 1)
             contacts.tables["InputSwitcherTable"].staticTexts["Sotto"].tap()
         }
@@ -119,8 +122,10 @@ final class KeyboardUITests: XCTestCase {
         let before = Set(notes.allElementsBoundByIndex.map(\.identifier))
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         shortcuts.launch()
-        shortcuts.tabBars.buttons["Shortcuts"].tap()
-        let back = shortcuts.navigationBars.buttons["Shortcuts"]
+        // The first tab and its back button are called Shortcuts on iOS 18 and Library on iOS 26.
+        let library = shortcuts.tabBars.buttons.firstMatch
+        library.tap()
+        let back = shortcuts.navigationBars.buttons[library.label]
         if back.exists { back.tap() }
         let sotto = shortcuts.buttons["Sotto"]
         XCTAssertTrue(sotto.waitForExistence(timeout: 10))
