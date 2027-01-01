@@ -200,7 +200,10 @@ final class KeyboardSession: ObservableObject {
         var errors = [error].compactMap { $0 }
         if note != nil {
             do { _ = try finishClip() }
-            catch { errors.append(error.localizedDescription) }
+            catch {
+                // Finishing an interrupted note can report the same write error as the input tap.
+                if errors.first != error.localizedDescription { errors.append(error.localizedDescription) }
+            }
         }
         do { try audio.stop() }
         catch { errors.append(error.localizedDescription) }
